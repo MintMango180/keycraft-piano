@@ -3,7 +3,11 @@ import {
   AI_SONG_PROMPT,
   midiToDisplayName,
   midiToShortName,
-  isMidiSharp
+  isMidiSharp,
+  isFlatKey,
+  formatKeyDisplay,
+  getBeatUnitQuarters,
+  getSectionAtBeat
 } from './music.js';
 import { PianoSynth, MicListener } from './audio.js';
 import { StaffRenderer } from './staff.js';
@@ -13,6 +17,7 @@ const CUSTOM_SONGS_KEY = 'keycraft_custom_songs_v1';
 const GROUPS_KEY = 'keycraft_groups_v1';
 const SONG_GROUP_MAP_KEY = 'keycraft_song_groups_v1';
 const MIC_SENS_KEY = 'keycraft_mic_sens_v1';
+const METRO_SOUND_KEY = 'keycraft_metro_sound_v1';
 
 const KEY_TO_MIDI = {
   z: 48, x: 50, c: 52, v: 53, b: 55, n: 57, m: 59,
@@ -62,6 +67,7 @@ class KeyCraftApp {
     this.showNoteNames = true;
     this.showFingers = true;
     this.metronomeOn = false;
+    this.metroSound = this._loadMetroSound();
 
     // Runtime state
     this.statuses = [];
@@ -75,7 +81,12 @@ class KeyCraftApp {
     this.rhythmRunning = false;
     this.countInBeatsLeft = 0;
     this.lastFrameTime = performance.now();
-    this.lastMetroBeat = -1;
+    this.lastMetroTickKey = null;
+    this.freeMetroBeatPos = 0;
+    this.lastFreeMetroIdx = -1;
+    this.renderedMetroDotCount = 0;
+    this.metroFlashTimer = null;
+    this.lastSectionBadgeKey = '';
     this.demoPlayedSet = new Set();
 
     this.liveMidi = null;
@@ -117,6 +128,14 @@ class KeyCraftApp {
       btnNames: document.getElementById('btn-names'),
       btnFingers: document.getElementById('btn-fingers'),
       btnMetro: document.getElementById('btn-metro'),
+      metroSoundSelect: document.getElementById('metro-sound-select'),
+      staffCard: document.getElementById('staff-card'),
+      activeMeterBadge: document.getElementById('active-meter-badge'),
+      activeKeyBadge: document.getElementById('active-key-badge'),
+      activeSectionBadge: document.getElementById('active-section-badge'),
+      metroVisual: document.getElementById('metro-visual'),
+      metroBeatDots: document.getElementById('metro-beat-dots'),
+      metroPendulumDot: document.getElementById('metro-pendulum-dot'),
       tunerPanel: document.getElementById('tuner-panel'),
       tunerNoteName: document.getElementById('tuner-note-name'),
       tunerFreq: document.getElementById('tuner-freq'),
@@ -162,6 +181,8 @@ class KeyCraftApp {
       moveNewGroupInput: document.getElementById('move-new-group-input'),
       btnMoveNewGroup: document.getElementById('btn-move-new-group')
     };
+
+    this.el.metroSoundSelect.value = this.metroSound;
 
     this._buildKeyboard(48, 72);
     this._bindEvents();
@@ -938,6 +959,23 @@ class KeyCraftApp {
     this.el.btnMetro.addEventListener('click', () => {
       this.metronomeOn = !this.metronomeOn;
       this.el.btnMetro.classList.toggle('active', this.metronomeOn);
+      this.freeMetroBeatPos = 0;
+      this.lastFreeMetroIdx = -1;
+      if (this.metronomeOn) {
+        const sec = this._getActiveSection();
+        this._triggerMetronomeBeat(true, 0, sec.timeSig[0]);
+      } else {
+        this._clearMetroVisualLit();
+      }
+    });
+
+    this.el.metroSoundSelect.addEventListener('change', (e) => {
+      this.metroSound = e.target.value;
+      try { localStorage.setItem(METRO_SOUND_KEY, this.metroSound); } catch {}
+      if (this.metroSound !== 'silent') {
+        if (this.mic.active) this.mic.suppressFor(110);
+        this.synth.playClick(true, this.metroSound);
+      }
     });
 
     this.el.btnReplay.addEventListener('click', () => this.resetLessonState(this.practiceMode === 'rhythm'));
@@ -969,6 +1007,110 @@ class KeyCraftApp {
         this.keyElements.get(midi)?.classList.remove('pressed');
       }
     });
+  }
+
+  _loadMetroSound() {
+    try {
+      const v = localStorage.getItem(METRO_SOUND_KEY);
+      if (['woodblock', 'classic', 'beep', 'rim', 'silent'].includes(v)) return v;
+    } catch {}
+    return 'woodblock';
+  }
+
+  _getActiveSection() {
+    if (!this.currentLesson || this.freePlayMode) {
+      return { beat: 0, timeSig: [4, 4], key: 'C', bpm: this.bpm, label: '' };
+    }
+    const refBeat = (this.practiceMode === 'wait' && !this.isPlayingDemo)
+      ? (this.currentLesson.events[this.activeIndex]?.beat ?? 0)
+      : Math.max(0, this.currentBeat);
+    return getSectionAtBeat(this.currentLesson, refBeat);
+  }
+
+  _getEffectiveBpm(section) {
+    if (!this.currentLesson || !section) return this.bpm;
+    const base = this.currentLesson.defaultBpm || 84;
+    const ratio = this.bpm / base;
+    return Math.max(35, Math.min(200, Math.round((section.bpm || base) * ratio)));
+  }
+
+  _updateSectionBadges(section, effectiveBpm) {
+    const tsText = `${section.timeSig[0]}/${section.timeSig[1]}`;
+    const keyText = this.freePlayMode ? 'Grand Staff' : formatKeyDisplay(section.key);
+    const showTempo = !this.freePlayMode && this.currentLesson && section.bpm && section.bpm !== this.currentLesson.defaultBpm;
+    const secLabel = section.label || (showTempo ? `♩=${effectiveBpm}` : '');
+    const cacheKey = `${tsText}|${keyText}|${secLabel}`;
+    if (cacheKey === this.lastSectionBadgeKey) return;
+    this.lastSectionBadgeKey = cacheKey;
+
+    this.el.activeMeterBadge.textContent = tsText;
+    this.el.activeKeyBadge.textContent = keyText;
+    if (secLabel) {
+      this.el.activeSectionBadge.textContent = secLabel;
+      this.el.activeSectionBadge.style.display = 'inline-block';
+    } else {
+      this.el.activeSectionBadge.style.display = 'none';
+    }
+    this._ensureMetroDots(section.timeSig[0]);
+  }
+
+  _ensureMetroDots(count) {
+    const clamped = Math.max(1, Math.min(12, count || 4));
+    if (this.renderedMetroDotCount === clamped) return;
+    this.renderedMetroDotCount = clamped;
+    this.el.metroBeatDots.innerHTML = '';
+    for (let i = 0; i < clamped; i++) {
+      const dot = document.createElement('span');
+      dot.className = 'metro-dot' + (i === 0 ? ' downbeat' : '');
+      this.el.metroBeatDots.appendChild(dot);
+    }
+  }
+
+  _clearMetroVisualLit() {
+    this.el.metroVisual.classList.remove('active');
+    for (const dot of this.el.metroBeatDots.children) {
+      dot.classList.remove('lit');
+    }
+    this.el.metroPendulumDot.style.left = '50%';
+    this.el.staffCard.classList.remove('beat-flash', 'beat-flash-accent');
+  }
+
+  _updateMetroVisual(beatsPerBar, activeBeatIdx, beatPhase01, isRunning) {
+    this._ensureMetroDots(beatsPerBar);
+    this.el.metroVisual.classList.toggle('active', isRunning);
+    if (!isRunning) {
+      this._clearMetroVisualLit();
+      return;
+    }
+    const dots = this.el.metroBeatDots.children;
+    for (let i = 0; i < dots.length; i++) {
+      dots[i].classList.toggle('lit', i === activeBeatIdx);
+    }
+    // Smooth pendulum sweep left-to-right on alternating beats
+    const swing = Math.sin((beatPhase01 * Math.PI) + (activeBeatIdx % 2 === 1 ? Math.PI : 0));
+    const pct = 50 + swing * 38;
+    this.el.metroPendulumDot.style.left = `${pct.toFixed(1)}%`;
+  }
+
+  _triggerMetronomeBeat(accent, beatIdx, beatsPerBar, playAudio = true) {
+    this._ensureMetroDots(beatsPerBar);
+    this.el.metroVisual.classList.add('active');
+    const dots = this.el.metroBeatDots.children;
+    for (let i = 0; i < dots.length; i++) {
+      dots[i].classList.toggle('lit', i === beatIdx);
+    }
+
+    this.el.staffCard.classList.remove('beat-flash', 'beat-flash-accent');
+    this.el.staffCard.classList.add(accent ? 'beat-flash-accent' : 'beat-flash');
+    if (this.metroFlashTimer) clearTimeout(this.metroFlashTimer);
+    this.metroFlashTimer = setTimeout(() => {
+      this.el.staffCard.classList.remove('beat-flash', 'beat-flash-accent');
+    }, 110);
+
+    if (playAudio && this.metroSound !== 'silent') {
+      if (this.mic.active) this.mic.suppressFor(110);
+      this.synth.playClick(accent, this.metroSound);
+    }
   }
 
   async toggleMic() {
@@ -1051,21 +1193,26 @@ class KeyCraftApp {
     const events = this.currentLesson.events;
     this.statuses = events.map(() => 'pending');
     this.activeIndex = Math.max(0, events.findIndex(e => !e.isRest));
-    this.currentBeat = startRhythm ? -4 : 0;
+    const firstSec = getSectionAtBeat(this.currentLesson, 0);
+    const countInBeats = firstSec.timeSig[0];
+    const countInQ = countInBeats * getBeatUnitQuarters(firstSec.timeSig);
+    this.currentBeat = startRhythm ? -countInQ : 0;
     this.wrongAttempts = 0;
     this.hitsCount = 0;
     this.completed = false;
     this.recentChordHits.clear();
-    this.lastMetroBeat = -99;
+    this.lastMetroTickKey = null;
     this.rhythmRunning = startRhythm;
-    this.countInBeatsLeft = startRhythm ? 4 : 0;
+    this.countInBeatsLeft = startRhythm ? countInBeats : 0;
     this.lastHitTime = 0;
     this.lastHitMidis = [];
     this.lastWrongMicKey = null;
+    this.lastSectionBadgeKey = '';
 
     this.el.completeOverlay.classList.remove('show');
     this.el.countinOverlay.classList.toggle('show', startRhythm);
-    if (startRhythm) this.el.countinOverlay.textContent = '4';
+    if (startRhythm) this.el.countinOverlay.textContent = String(countInBeats);
+    this._updateSectionBadges(firstSec, this._getEffectiveBpm(firstSec));
     this._updatePromptAndStats();
   }
 
@@ -1109,7 +1256,8 @@ class KeyCraftApp {
     const ev = this.currentLesson.events[this.activeIndex];
     if (!ev || ev.isRest) return;
 
-    const noteText = ev.notes.map(midiToDisplayName).join(' + ');
+    const preferFlat = isFlatKey(ev.key || this.currentLesson.key);
+    const noteText = ev.notes.map(m => midiToDisplayName(m, preferFlat)).join(' + ');
     const fingerText = ev.fingers.length
       ? (ev.fingers.length === 1 ? ` — Finger ${ev.fingers[0]}` : ` — Fingers ${ev.fingers.join('+')}`)
       : '';
@@ -1203,7 +1351,8 @@ class KeyCraftApp {
     this.lastWrongMicKey = null;
     this.recentChordHits.clear();
     if (this.mic.active) {
-      this.mic.consumeAttack();
+      // Sync YIN held note & clear attack buffers so 1 strike never double-triggers a repeated note
+      this.mic.notifyNoteTriggered(ev.notes);
     }
     ev.notes.forEach(m => this._flashKey(m, 'hit', 300));
     let nextIdx = this.activeIndex + 1;
@@ -1219,8 +1368,10 @@ class KeyCraftApp {
     this.wrongAttempts++;
     this.liveWrongFlash = 1.0;
     this._flashKey(playedMidi, 'wrong', 320);
+    const sec = this._getActiveSection();
+    const preferFlat = isFlatKey(sec.key);
     const dir = playedMidi > targetMidi ? 'lower (move left)' : 'higher (move right)';
-    this._setFeedback(`Heard ${midiToDisplayName(playedMidi)} — try ${dir} to ${midiToDisplayName(targetMidi)}`, 'warn');
+    this._setFeedback(`Heard ${midiToDisplayName(playedMidi, preferFlat)} — try ${dir} to ${midiToDisplayName(targetMidi, preferFlat)}`, 'warn');
     const attempts = this.hitsCount + this.wrongAttempts;
     this.el.statAccuracy.textContent = `Accuracy: ${Math.round((this.hitsCount / Math.max(1, attempts)) * 100)}%`;
   }
@@ -1255,6 +1406,10 @@ class KeyCraftApp {
     this.lastFrameTime = now;
     if (this.liveWrongFlash > 0) this.liveWrongFlash = Math.max(0, this.liveWrongFlash - dt * 3.5);
 
+    const activeSection = this._getActiveSection();
+    const effectiveBpm = this._getEffectiveBpm(activeSection);
+    this._updateSectionBadges(activeSection, effectiveBpm);
+
     if (this.mic.active) {
       const res = this.mic.analyze();
       const meterPct = this._rmsToMeterPct(res.rms);
@@ -1263,11 +1418,12 @@ class KeyCraftApp {
       this.el.micLevelFill.classList.toggle('above', res.rms >= res.threshold);
       this._updateThresholdMarker();
 
+      const preferFlat = !this.freePlayMode && isFlatKey(activeSection.key);
       if (res.midi !== null) {
         this.liveMidi = res.midi;
-        this.el.micHeardNote.textContent = midiToDisplayName(res.midi);
+        this.el.micHeardNote.textContent = midiToDisplayName(res.midi, preferFlat);
         if (this.freePlayMode) {
-          this.el.tunerNoteName.textContent = midiToDisplayName(res.midi);
+          this.el.tunerNoteName.textContent = midiToDisplayName(res.midi, false);
           this.el.tunerFreq.textContent = `${res.freq.toFixed(1)} Hz (${res.cents >= 0 ? '+' : ''}${res.cents}¢)`;
           this.el.tunerNeedle.style.left = `${50 + Math.max(-50, Math.min(50, res.cents))}%`;
           this.el.tunerNeedle.style.background = Math.abs(res.cents) <= 10 ? '#16A34A' : '#D97706';
@@ -1292,30 +1448,31 @@ class KeyCraftApp {
 
         if (ev && !ev.isRest && inBeatWindow) {
           let hitRegistered = false;
+          const sameAsLast = ev.notes.length === this.lastHitMidis.length
+            && ev.notes.every((m, idx) => m === this.lastHitMidis[idx]);
+          const repeatGapMs = Math.max(230, Math.min(340, (60000 / Math.max(50, effectiveBpm)) * 0.34));
 
           // 1. Primary YIN onset match (single notes & arpeggiated chords)
           if (res.isNewOnset && res.midi !== null) {
-            if (ev.notes.includes(res.midi)) {
+            if (ev.notes.includes(res.midi) && !(sameAsLast && (now - this.lastHitTime) < repeatGapMs)) {
               this.handleNoteInput(res.midi, 'mic');
               hitRegistered = true;
             }
           }
 
-          // 2. Hybrid spectral target match (handles legato overlap, sustain bleed, repeated strikes & chords!)
+          // 2. Hybrid spectral target match (handles legato overlap, sustain bleed, repeated strikes & chords)
           if (!hitRegistered && res.rms >= res.threshold) {
-            const sameAsLast = ev.notes.length === 1 && this.lastHitMidis.length === 1 && ev.notes[0] === this.lastHitMidis[0];
-            const minGapMs = ev.notes.length >= 2 ? 260 : (sameAsLast ? 185 : 110);
+            const minGapMs = ev.notes.length >= 2 ? 270 : (sameAsLast ? repeatGapMs : 110);
 
             if ((now - this.lastHitTime) > minGapMs) {
               if (ev.notes.length >= 2) {
-                if ((now - this.lastChordMicTrigger > 320) && this.mic.checkTargetMatch(ev.notes, { requireFreshAttack: true })) {
+                if ((now - this.lastChordMicTrigger > 320) && this.mic.checkTargetMatch(ev.notes, { requireFreshAttack: true, isRepeat: sameAsLast })) {
                   this.lastChordMicTrigger = now;
                   this._registerHit(ev);
                   hitRegistered = true;
                 }
               } else {
-                // Single note: match via fresh spectral peak even if previous piano string is still sustaining!
-                if (this.mic.checkTargetMatch(ev.notes, { requireFreshAttack: true })) {
+                if (this.mic.checkTargetMatch(ev.notes, { requireFreshAttack: true, isRepeat: sameAsLast })) {
                   this._registerHit(ev);
                   hitRegistered = true;
                 }
@@ -1342,10 +1499,14 @@ class KeyCraftApp {
       this.liveMidi = null;
     }
 
-    const beatsPerSec = this.bpm / 60;
+    const quartersPerSec = effectiveBpm / 60;
+    const beatUnitQ = getBeatUnitQuarters(activeSection.timeSig);
+    const beatsPerBar = activeSection.timeSig[0];
+    let metroDrivenByRhythm = false;
+
     if (this.currentLesson) {
       if (this.isPlayingDemo) {
-        this.currentBeat += dt * beatsPerSec;
+        this.currentBeat += dt * quartersPerSec;
         const events = this.currentLesson.events;
         for (let i = 0; i < events.length; i++) {
           const ev = events[i];
@@ -1353,8 +1514,8 @@ class KeyCraftApp {
             this.demoPlayedSet.add(i);
             this.activeIndex = i;
             this.statuses[i] = 'hit';
-            this.synth.playChord(ev.notes, (ev.duration / beatsPerSec) * 0.9, 0.72);
-            ev.notes.forEach(m => this._flashKey(m, 'hit', Math.max(200, (ev.duration / beatsPerSec) * 700)));
+            this.synth.playChord(ev.notes, (ev.duration / quartersPerSec) * 0.9, 0.72);
+            ev.notes.forEach(m => this._flashKey(m, 'hit', Math.max(200, (ev.duration / quartersPerSec) * 700)));
           }
         }
         const last = events[events.length - 1];
@@ -1367,25 +1528,41 @@ class KeyCraftApp {
           const targetBeat = this.currentLesson.events[this.activeIndex]?.beat ?? 0;
           this.currentBeat += (targetBeat - this.currentBeat) * Math.min(1, dt * 11);
         } else if (this.rhythmRunning) {
-          this.currentBeat += dt * beatsPerSec;
-          const intBeat = Math.floor(this.currentBeat);
-          if (intBeat !== this.lastMetroBeat) {
-            this.lastMetroBeat = intBeat;
-            if (this.currentBeat < 0) {
-              const left = Math.ceil(-this.currentBeat);
+          metroDrivenByRhythm = true;
+          this.currentBeat += dt * quartersPerSec;
+
+          if (this.currentBeat < 0) {
+            const ciBeatUnit = getBeatUnitQuarters(this.currentLesson.timeSig);
+            const ciCount = this.currentLesson.timeSig[0];
+            const ciPos = (this.currentBeat + ciCount * ciBeatUnit) / ciBeatUnit;
+            const ciIdx = Math.max(0, Math.min(ciCount - 1, Math.floor(ciPos)));
+            const left = ciCount - ciIdx;
+            const tickKey = `ci:${ciIdx}`;
+            if (tickKey !== this.lastMetroTickKey) {
+              this.lastMetroTickKey = tickKey;
               this.countInBeatsLeft = left;
               this.el.countinOverlay.textContent = String(left);
-              if (this.mic.active) this.mic.suppressFor(110);
-              this.synth.playClick(left === 4);
-            } else {
-              this.countInBeatsLeft = 0;
-              this.el.countinOverlay.classList.remove('show');
-              if (this.metronomeOn) {
-                if (this.mic.active) this.mic.suppressFor(110);
-                this.synth.playClick(intBeat % this.currentLesson.timeSig[0] === 0);
-              }
+              this._triggerMetronomeBeat(ciIdx === 0, ciIdx, ciCount, true);
             }
+            this._updateMetroVisual(ciCount, ciIdx, ciPos - Math.floor(ciPos), true);
+          } else {
+            this.countInBeatsLeft = 0;
+            this.el.countinOverlay.classList.remove('show');
+            const sec = getSectionAtBeat(this.currentLesson, this.currentBeat);
+            const secBeatUnit = getBeatUnitQuarters(sec.timeSig);
+            const secBarBeats = sec.timeSig[0];
+            const beatsInSec = (this.currentBeat - sec.beat) / secBeatUnit;
+            const secBeatInt = Math.floor(beatsInSec);
+            const beatInBar = ((secBeatInt % secBarBeats) + secBarBeats) % secBarBeats;
+            const phase = beatsInSec - secBeatInt;
+            const tickKey = `s:${sec.beat}:${secBeatInt}`;
+            if (tickKey !== this.lastMetroTickKey) {
+              this.lastMetroTickKey = tickKey;
+              this._triggerMetronomeBeat(beatInBar === 0, beatInBar, secBarBeats, this.metronomeOn);
+            }
+            this._updateMetroVisual(secBarBeats, beatInBar, phase, true);
           }
+
           const ev = this.currentLesson.events[this.activeIndex];
           if (ev && !ev.isRest && this.currentBeat > ev.beat + 0.85) {
             this.statuses[this.activeIndex] = 'missed';
@@ -1402,9 +1579,29 @@ class KeyCraftApp {
       }
     }
 
+    // Standalone audio + visual metronome in Wait Mode, Demo, or Free Play when toggled ON
+    if (!metroDrivenByRhythm) {
+      if (this.metronomeOn) {
+        const ticksPerSec = quartersPerSec / beatUnitQ;
+        this.freeMetroBeatPos += dt * ticksPerSec;
+        const idx = Math.floor(this.freeMetroBeatPos);
+        const beatInBar = idx % beatsPerBar;
+        const phase = this.freeMetroBeatPos - idx;
+        if (idx !== this.lastFreeMetroIdx) {
+          this.lastFreeMetroIdx = idx;
+          this._triggerMetronomeBeat(beatInBar === 0, beatInBar, beatsPerBar, true);
+        }
+        this._updateMetroVisual(beatsPerBar, beatInBar, phase, true);
+      } else {
+        this._updateMetroVisual(beatsPerBar, -1, 0, false);
+      }
+    }
+
     this.staff.render({
       clef: this.currentLesson?.clef || 'treble',
+      key: this.currentLesson?.key || 'C',
       timeSig: this.currentLesson?.timeSig || [4, 4],
+      barlines: this.currentLesson?.barlines || [],
       events: this.currentLesson?.events || [],
       statuses: this.statuses,
       currentBeat: this.currentBeat,

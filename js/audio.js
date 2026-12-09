@@ -73,11 +73,105 @@ export class PianoSynth {
     }
   }
 
-  playClick(accent = false) {
-    if (this.muted) return;
+  playClick(accent = false, soundType = 'woodblock') {
+    if (this.muted || soundType === 'silent') return;
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
     this.lastOutputTime = performance.now();
+
+    if (soundType === 'woodblock') {
+      // Warm resonant woodblock knock — pleasant alongside acoustic piano
+      const osc = ctx.createOscillator();
+      const osc2 = ctx.createOscillator();
+      const filter = ctx.createBiquadFilter();
+      const gain = ctx.createGain();
+      const f = accent ? 1120 : 790;
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f, now);
+      osc.frequency.exponentialRampToValueAtTime(f * 0.88, now + 0.045);
+      osc2.type = 'sine';
+      osc2.frequency.setValueAtTime(f * 2.18, now);
+      filter.type = 'bandpass';
+      filter.frequency.value = f * 1.15;
+      filter.Q.value = 3.2;
+
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(accent ? 0.42 : 0.26, now + 0.002);
+      gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.055);
+
+      osc.connect(filter);
+      osc2.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(now);
+      osc2.start(now);
+      osc.stop(now + 0.06);
+      osc2.stop(now + 0.06);
+      return;
+    }
+
+    if (soundType === 'classic') {
+      // Crisp mechanical metronome tick-tock
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(accent ? 2200 : 1550, now);
+      osc.frequency.exponentialRampToValueAtTime(accent ? 900 : 620, now + 0.014);
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value = accent ? 2400 : 1650;
+      filter.Q.value = 2.0;
+
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(accent ? 0.34 : 0.22, now + 0.0015);
+      gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.022);
+
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.028);
+      return;
+    }
+
+    if (soundType === 'rim') {
+      // Soft dry percussive rim click (filtered noise burst + subtle body)
+      const bufLen = Math.floor(ctx.sampleRate * 0.03);
+      const noiseBuf = ctx.createBuffer(1, bufLen, ctx.sampleRate);
+      const data = noiseBuf.getChannelData(0);
+      for (let i = 0; i < bufLen; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufLen * 0.22));
+      }
+      const noise = ctx.createBufferSource();
+      noise.buffer = noiseBuf;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = accent ? 1900 : 1250;
+      bp.Q.value = 2.6;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(accent ? 0.45 : 0.28, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.03);
+      noise.connect(bp);
+      bp.connect(g);
+      g.connect(this.masterGain);
+      noise.start(now);
+
+      const body = ctx.createOscillator();
+      const bg = ctx.createGain();
+      body.type = 'sine';
+      body.frequency.setValueAtTime(accent ? 420 : 310, now);
+      body.frequency.exponentialRampToValueAtTime(160, now + 0.025);
+      bg.gain.setValueAtTime(accent ? 0.2 : 0.12, now);
+      bg.gain.exponentialRampToValueAtTime(0.0008, now + 0.028);
+      body.connect(bg);
+      bg.connect(this.masterGain);
+      body.start(now);
+      body.stop(now + 0.032);
+      return;
+    }
+
+    // Default 'beep': clean electronic sine blip
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'sine';
@@ -129,9 +223,14 @@ export class MicListener {
     // Pitch & onset tracking state
     this.lastMidi = null;
     this.stableCount = 0;
+    this.lastRms = 0;
     this.prevRms = 0;
     this.lastTriggerTime = 0;
     this.lastAttackTime = 0;
+    this.lastStrongAttackTime = 0;
+    this.peakRmsSinceTrigger = 0;
+    this.minRmsSinceTrigger = Infinity;
+    this.sawValleySinceTrigger = false;
     this.currentHeldMidi = null;
     this.suppressUntil = 0;
     this.hasPrevSpectrum = false;
@@ -162,6 +261,27 @@ export class MicListener {
 
   consumeAttack() {
     this.lastAttackTime = 0;
+    this.lastStrongAttackTime = 0;
+    if (this.recentDeltaBuf) {
+      this.recentDeltaBuf.fill(0);
+    }
+  }
+
+  /**
+   * Called whenever a song note/chord is registered as a hit so YIN & spectral match
+   * stay synchronized and a single piano strike can never double-trigger a repeated note.
+   */
+  notifyNoteTriggered(midis = []) {
+    const now = performance.now();
+    this.lastTriggerTime = now;
+    this.lastAttackTime = 0;
+    this.lastStrongAttackTime = 0;
+    if (midis.length === 1) {
+      this.currentHeldMidi = midis[0];
+    }
+    this.peakRmsSinceTrigger = Math.max(this.lastRms, this.prevRms);
+    this.minRmsSinceTrigger = this.lastRms;
+    this.sawValleySinceTrigger = false;
     if (this.recentDeltaBuf) {
       this.recentDeltaBuf.fill(0);
     }
@@ -330,6 +450,7 @@ export class MicListener {
       sumSq += v * v;
     }
     const rms = Math.sqrt(sumSq / rmsLen);
+    this.lastRms = rms;
 
     // Update spectral delta & rolling recent attack buffer across piano bins
     const binHz = this.ctx.sampleRate / this.freqAnalyser.fftSize;
@@ -380,11 +501,28 @@ export class MicListener {
       this.ambientFloor = this.ambientFloor === 0 ? rms : (this.ambientFloor * 0.985 + rms * 0.015);
     }
 
+    // Track post-trigger decay valley so natural 3-string beating doesn't mimic a fresh key strike
+    if (rms > this.peakRmsSinceTrigger && (now - this.lastTriggerTime) < 120) {
+      this.peakRmsSinceTrigger = rms;
+    }
+    if (rms < this.minRmsSinceTrigger) {
+      this.minRmsSinceTrigger = rms;
+    }
+    if (rms < this.peakRmsSinceTrigger * 0.68 || rms < threshold * 1.15) {
+      this.sawValleySinceTrigger = true;
+    }
+
     // Detect acoustic piano hammer attack via RMS jump OR positive spectral flux
     const rmsJump = rms > this.prevRms * 1.26 && rms > threshold * 1.1;
     const fluxAvg = fluxActiveBins > 0 ? posFluxSum / Math.max(12, fluxActiveBins) : 0;
     const fluxJump = fluxActiveBins >= 5 && fluxAvg > 2.8 && rms > threshold;
     const attackDetected = rmsJump || fluxJump;
+
+    // Stricter hammer-strike check used specifically when repeating the exact same key
+    const strongRmsJump = rms > this.prevRms * 1.52 && rms > threshold * 1.3;
+    const valleyRebound = this.sawValleySinceTrigger && rms > this.minRmsSinceTrigger * 1.48 && rms > threshold * 1.2;
+    const strongFluxStrike = fluxActiveBins >= 8 && fluxAvg > 4.6 && rms > this.prevRms * 1.22 && rms > threshold * 1.25;
+    const strongAttackDetected = strongRmsJump || valleyRebound || strongFluxStrike;
 
     this.prevRms = this.prevRms * 0.68 + rms * 0.32;
 
@@ -395,11 +533,15 @@ export class MicListener {
     if (attackDetected) {
       this.lastAttackTime = now;
     }
+    if (strongAttackDetected) {
+      this.lastStrongAttackTime = now;
+    }
 
     if (rms < threshold) {
       this.stableCount = 0;
       this.lastMidi = null;
       this.currentHeldMidi = null;
+      this.sawValleySinceTrigger = true;
       return { rms, threshold, freq: null, midi: null, cents: 0, confidence: 0, stableCount: 0, isNewOnset: false, attackDetected: false };
     }
 
@@ -421,15 +563,20 @@ export class MicListener {
     }
 
     let isNewOnset = false;
-    const recentAttack = (now - this.lastAttackTime) < 250;
+    const recentAttack = (now - this.lastAttackTime) < 240;
+    const recentStrongAttack = (now - this.lastStrongAttackTime) < 220;
     if (this.stableCount >= 2) {
       const differentNote = midi !== this.currentHeldMidi;
-      const reStrike = !differentNote && recentAttack && (now - this.lastTriggerTime > 140);
-      if ((differentNote && (now - this.lastTriggerTime > 60)) || reStrike) {
+      const reStrike = !differentNote && recentStrongAttack && (now - this.lastTriggerTime > 230);
+      if ((differentNote && (now - this.lastTriggerTime > 65)) || reStrike) {
         isNewOnset = true;
         this.currentHeldMidi = midi;
         this.lastTriggerTime = now;
-        this.lastAttackTime = 0; // consume attack
+        this.lastAttackTime = 0;
+        this.lastStrongAttackTime = 0;
+        this.peakRmsSinceTrigger = rms;
+        this.minRmsSinceTrigger = rms;
+        this.sawValleySinceTrigger = false;
       }
     }
 
@@ -450,15 +597,16 @@ export class MicListener {
    * Hybrid spectral verification for single target notes (great during piano sustain/legato)
    * and multi-note chords/two-hand harmony.
    */
-  checkTargetMatch(targetMidis, { requireFreshAttack = true } = {}) {
+  checkTargetMatch(targetMidis, { requireFreshAttack = true, isRepeat = false } = {}) {
     if (!this.active || !this.freqAnalyser || !this.ctx || !targetMidis || targetMidis.length === 0) {
       return false;
     }
-    if (performance.now() < this.suppressUntil) return false;
+    const now = performance.now();
+    if (now < this.suppressUntil) return false;
 
     const binHz = this.ctx.sampleRate / this.freqAnalyser.fftSize;
-    const now = performance.now();
-    const hasGlobalAttack = (now - this.lastAttackTime) < 300;
+    const hasGlobalAttack = (now - this.lastAttackTime) < 280;
+    const hasStrongAttack = (now - this.lastStrongAttackTime) < 220;
 
     if (targetMidis.length === 1) {
       const midi = targetMidis[0];
@@ -467,10 +615,19 @@ export class MicListener {
       const strongPresence = isBass
         ? (ev.snr1 >= 6.5 && ev.snr2 >= 9.5 && ev.snr3 >= 6.5)
         : (ev.snr1 >= 10.5 && (ev.snr2 >= 6.5 || ev.snr1 >= 16));
-      const freshRise = ev.rise1 >= 6.0 || ev.rise2 >= 6.5 || (hasGlobalAttack && (ev.rise1 >= 3.5 || ev.rise2 >= 4.0));
 
       if (!strongPresence) return false;
-      if (requireFreshAttack && !freshRise) return false;
+
+      if (isRepeat) {
+        // Repeating the exact same key: require unmistakable hammer re-strike (never trigger on sustain beating)
+        if ((now - this.lastTriggerTime) < 230) return false;
+        const clearSpectralStrike = ev.rise1 >= 10.5 && ev.rise2 >= 8.5 && this.sawValleySinceTrigger;
+        const strongAttackWithRise = hasStrongAttack && (ev.rise1 >= 6.5 || ev.rise2 >= 6.5);
+        if (!clearSpectralStrike && !strongAttackWithRise) return false;
+      } else {
+        const freshRise = ev.rise1 >= 6.0 || ev.rise2 >= 6.5 || (hasGlobalAttack && (ev.rise1 >= 3.5 || ev.rise2 >= 4.0));
+        if (requireFreshAttack && !freshRise) return false;
+      }
 
       // Guard against octave-below false positive: if f/2 is strongly present with odd harmonics, reject f
       if (midi >= 48) {
@@ -492,8 +649,6 @@ export class MicListener {
 
       let present;
       if (hasOctaveBelow) {
-        // When both C3 and C4 are in the chord, C3 naturally creates energy at C4 (2nd harmonic).
-        // Require a clear C4 peak and either strong C4 fundamental or fresh attack.
         present = ev.snr1 >= 10 && ev.peak1 > -68;
       } else if (isBass) {
         present = (ev.snr1 >= 6 && ev.snr2 >= 8.5) || (ev.snr1 >= 10);
@@ -505,6 +660,7 @@ export class MicListener {
       if (ev.rise1 >= 4.5 || ev.rise2 >= 5.0) anyFreshRise = true;
     }
 
+    if (isRepeat && !hasStrongAttack) return false;
     if (requireFreshAttack && !anyFreshRise && !hasGlobalAttack) return false;
     return true;
   }

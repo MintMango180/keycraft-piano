@@ -574,10 +574,135 @@ html, body {
   font-size: 12px;
 }
 
+/* Metronome Sound Selector */
+.metro-group {
+  display: inline-flex;
+  align-items: center;
+}
+.metro-group .icon-btn {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.metro-select {
+  height: 36px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-left: none;
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: var(--bg-subtle);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  font-family: inherit;
+}
+.metro-select:hover { background: var(--bg-surface); border-color: var(--border-strong); }
+
+/* Staff Topbar: Active Key/Meter Badges + Visual Metronome */
+.staff-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-subtle);
+  flex-shrink: 0;
+}
+.staff-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.meta-pill {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 99px;
+  padding: 2px 9px;
+  white-space: nowrap;
+}
+.meta-pill.accent {
+  background: var(--accent-soft);
+  border-color: #F59E0B;
+  color: #92400E;
+}
+
+.metro-visual {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  opacity: 0.45;
+  transition: opacity 0.18s;
+}
+.metro-visual.active { opacity: 1; }
+
+.metro-beat-dots {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.metro-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #D6D0C4;
+  border: 1px solid #BDB5A7;
+  transition: transform 0.08s ease-out, background 0.08s, box-shadow 0.08s;
+}
+.metro-dot.downbeat {
+  width: 13px;
+  height: 13px;
+}
+.metro-dot.lit {
+  background: #16A34A;
+  border-color: #15803D;
+  transform: scale(1.25);
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.22);
+}
+.metro-dot.downbeat.lit {
+  background: var(--accent);
+  border-color: var(--accent-hover);
+  transform: scale(1.3);
+  box-shadow: 0 0 0 4px rgba(217, 119, 6, 0.28);
+}
+
+.metro-pendulum-track {
+  position: relative;
+  width: 58px;
+  height: 8px;
+  border-radius: 99px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.metro-pendulum-dot {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--accent);
+  transform: translate(-50%, -50%);
+}
+
+.staff-card.beat-flash-accent {
+  border-color: #F59E0B;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.18);
+}
+.staff-card.beat-flash {
+  border-color: #86EFAC;
+}
+
 @media (max-width: 860px) {
   .sidebar { position: absolute; top: 0; bottom: 0; left: 0; z-index: 30; box-shadow: var(--shadow-md); }
   .sidebar.collapsed { transform: translateX(-100%); width: 296px; }
   .piano-keys { height: 114px; }
   .stage { padding: 10px 12px 12px; gap: 9px; }
   .mic-level-track { width: 84px; }
+  .metro-pendulum-track { width: 42px; }
 }

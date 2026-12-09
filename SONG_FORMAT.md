@@ -18,6 +18,7 @@ Return ONLY valid JSON (no extra commentary) using this exact schema:
   "group": "Optional Group Name (e.g. Classical, Anime, Practice)",
   "difficulty": "beginner",
   "clef": "treble",
+  "key": "C",
   "timeSig": "4/4",
   "bpm": 84,
   "tip": "Short 1-sentence playing tip for a beginner.",
@@ -26,15 +27,19 @@ Return ONLY valid JSON (no extra commentary) using this exact schema:
     ["E4", 1, 3],
     ["G4", 2, 5],
     [["C3", "C4"], 2, "5+1"],
-    ["REST", 1]
+    ["REST", 1],
+    {"timeSig": "3/8", "key": "G", "bpm": 96, "label": "Optional mid-song change"},
+    ["G4", 0.5, 1],
+    ["F#4", 0.5, 2],
+    ["G4", 0.5, 1]
   ]
 }
 
 Rules:
-- Use string format for "timeSig" like "4/4" or "3/4".
-- Each item in "notes" is [noteOrChord, beats, fingerOrFingers].
+- Use string format for "timeSig" like "4/4", "3/4", "3/8", or "6/8".
+- Each item in "notes" is [noteOrChord, beats, fingerOrFingers], OR an optional change object {"timeSig": "3/8", "key": "G", "bpm": 96, "label": "..."} for mid-song rhythm/key/tempo changes.
 - Use standard pitch names with octave: C3–C5 is best for beginners (Middle C = C4). Sharps (#) and flats (b) are supported (e.g. "F#4", "Bb3").
-- "beats": 4 = whole, 2 = half, 1.5 = dotted quarter, 1 = quarter, 0.5 = eighth.
+- "beats" is always in quarter-note units: 4 = whole, 2 = half, 1.5 = dotted quarter, 1 = quarter, 0.5 = eighth.
 - For chords or two-hand simultaneous notes, pass a note array and a "+" finger string: [["C4", "E4", "G4"], 2, "1+3+5"] or [["C3", "E4"], 1, "5+3"].
 - For rests, use ["REST", beats].
 - Set "clef" to "treble" (right hand only, notes >= C4), "bass" (left hand only, notes < C4), or "grand" (both hands).
@@ -48,13 +53,14 @@ Rules:
 | Field | Required | Description |
 | --- | --- | --- |
 | `title` | Yes | Display title of the song |
-| `notes` | Yes | Ordered array of `[noteOrChord, beats, fingerOrFingers?, hand?]` |
+| `notes` | Yes | Ordered array of `[noteOrChord, beats, fingerOrFingers?, hand?]` and optional mid-song change objects `{ timeSig?, key?, bpm?, label? }` |
 | `artist` | No | Composer or artist name |
 | `group` | No | Optional folder/group name (auto-matched or created on import) |
 | `difficulty` | No | `"beginner"`, `"intermediate"`, etc. |
 | `clef` | No | `"treble"`, `"bass"`, or `"grand"` (auto-detected if omitted) |
-| `timeSig` | No | `"4/4"` string or `[4, 4]` array, default `[4, 4]` |
-| `bpm` | No | Default tempo in beats per minute (40–160), default `84` |
+| `key` | No | Initial key signature (`"C"`, `"G"`, `"D"`, `"F"`, `"Bb"`, `"Am"`, `"Dm"`, etc.), default `"C"` |
+| `timeSig` | No | `"4/4"`, `"3/4"`, `"3/8"`, `"6/8"` string (or `[num, den]` array), default `"4/4"` |
+| `bpm` | No | Default tempo in quarter-note beats per minute (40–180), default `84` |
 | `tip` | No | Short practice hint shown above the keyboard |
 
 ### Adding a Song Permanently to Your GitHub Repo

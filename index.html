@@ -71,7 +71,16 @@
 
             <button id="btn-names" class="icon-btn active" title="Show note letter names">A B C</button>
             <button id="btn-fingers" class="icon-btn active" title="Show finger numbers">1–5</button>
-            <button id="btn-metro" class="icon-btn" title="Metronome click">Metronome</button>
+            <div class="metro-group">
+              <button id="btn-metro" class="icon-btn" title="Toggle audio & visual metronome">Metronome</button>
+              <select id="metro-sound-select" class="metro-select" title="Metronome sound">
+                <option value="woodblock">Wood</option>
+                <option value="classic">Tick</option>
+                <option value="beep">Beep</option>
+                <option value="rim">Rim</option>
+                <option value="silent">Visual</option>
+              </select>
+            </div>
           </div>
         </section>
 
@@ -122,7 +131,20 @@
         </section>
 
         <!-- Scrolling Sheet Music -->
-        <section class="staff-card">
+        <section id="staff-card" class="staff-card">
+          <div class="staff-topbar">
+            <div class="staff-badges">
+              <span id="active-meter-badge" class="meta-pill">4/4</span>
+              <span id="active-key-badge" class="meta-pill">C Major</span>
+              <span id="active-section-badge" class="meta-pill accent" style="display:none;"></span>
+            </div>
+            <div id="metro-visual" class="metro-visual" aria-label="Visual metronome">
+              <div id="metro-beat-dots" class="metro-beat-dots"></div>
+              <div class="metro-pendulum-track">
+                <div id="metro-pendulum-dot" class="metro-pendulum-dot"></div>
+              </div>
+            </div>
+          </div>
           <div class="staff-canvas-wrap">
             <canvas id="staff-canvas"></canvas>
             <div id="countin-overlay" class="countin-overlay">4</div>

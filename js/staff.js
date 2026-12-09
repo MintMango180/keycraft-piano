@@ -1,15 +1,29 @@
 // High-DPI scrolling sheet music renderer (Treble, Bass, and Grand Staff)
-import { midiToDiatonicStep, isMidiSharp, midiToShortName } from './music.js';
+// Supports key signatures, mid-song modulations, variable time signatures (e.g. 4/4 -> 3/8), and tempo labels
+import {
+  midiToDiatonicStep,
+  isMidiSharp,
+  midiToShortName,
+  getKeySignatureCount,
+  isFlatKey,
+  formatKeyDisplay
+} from './music.js';
 
 const TREBLE_BOTTOM_STEP = midiToDiatonicStep(64); // E4
 const BASS_BOTTOM_STEP = midiToDiatonicStep(43);   // G2
+
+// Standard diatonic staff positions (MIDI values) for key signature sharps & flats
+const TREBLE_SHARP_MIDIS = [77, 72, 79, 74, 69, 76, 71]; // F5 C5 G5 D5 A4 E5 B4
+const TREBLE_FLAT_MIDIS  = [71, 76, 69, 74, 67, 72, 65]; // B4 E5 A4 D5 G4 C5 F4
+const BASS_SHARP_MIDIS   = [53, 48, 55, 50, 45, 52, 47]; // F3 C3 G3 D3 A2 E3 B2
+const BASS_FLAT_MIDIS    = [47, 52, 45, 50, 43, 48, 41]; // B2 E3 A2 D3 G2 C3 F2
 
 export class StaffRenderer {
   constructor(canvas) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
-    this.pixelsPerBeat = 92;
-    this.playheadRatio = 0.24;
+    this.pixelsPerBeat = 96;
+    this.playheadRatio = 0.25;
   }
 
   resize() {
@@ -32,7 +46,9 @@ export class StaffRenderer {
     const ctx = this.ctx;
     const {
       clef = 'treble',
+      key = 'C',
       timeSig = [4, 4],
+      barlines = [],
       events = [],
       statuses = [],
       currentBeat = 0,
@@ -49,7 +65,7 @@ export class StaffRenderer {
     ctx.fillRect(0, 0, w, h);
 
     const isGrand = clef === 'grand' || freePlayMode;
-    const lineGap = isGrand ? Math.min(13, Math.max(9.5, (h - 70) / 14)) : Math.min(15, Math.max(11, (h - 70) / 8));
+    const lineGap = isGrand ? Math.min(13, Math.max(9.5, (h - 74) / 14)) : Math.min(15, Math.max(11, (h - 74) / 8));
     const halfGap = lineGap / 2;
     const staffHeight = lineGap * 4;
 
@@ -58,17 +74,22 @@ export class StaffRenderer {
     if (isGrand) {
       const gapBetween = lineGap * 4.4;
       const totalH = staffHeight * 2 + gapBetween;
-      trebleTopY = Math.round((h - totalH) / 2);
+      trebleTopY = Math.round((h - totalH) / 2) + 4;
       bassTopY = Math.round(trebleTopY + staffHeight + gapBetween);
     } else if (clef === 'treble') {
-      trebleTopY = Math.round((h - staffHeight) / 2);
+      trebleTopY = Math.round((h - staffHeight) / 2) + 4;
     } else {
-      bassTopY = Math.round((h - staffHeight) / 2);
+      bassTopY = Math.round((h - staffHeight) / 2) + 4;
     }
 
     const leftMargin = 22;
     const rightMargin = w - 18;
-    const playheadX = freePlayMode ? Math.round(w * 0.52) : Math.round(Math.max(135, w * this.playheadRatio));
+    const keySigCount = freePlayMode ? 0 : getKeySignatureCount(key);
+    const keySigWidth = Math.abs(keySigCount) * (lineGap * 0.72);
+    const headerEndX = leftMargin + 48 + (keySigWidth > 0 ? keySigWidth + 6 : 0) + (freePlayMode ? 6 : 26);
+    const playheadX = freePlayMode
+      ? Math.round(w * 0.52)
+      : Math.round(Math.max(headerEndX + 46, w * this.playheadRatio));
 
     if (!freePlayMode) {
       const bandGrad = ctx.createLinearGradient(playheadX - 24, 0, playheadX + 24, 0);
@@ -97,15 +118,9 @@ export class StaffRenderer {
     if (isGrand || clef === 'treble') this._drawTrebleClef(ctx, leftMargin + 26, trebleTopY, lineGap);
     if (isGrand || clef === 'bass') this._drawBassClef(ctx, leftMargin + 22, bassTopY, lineGap);
 
-    if (!freePlayMode) {
-      const tsX = leftMargin + 56;
-      if (isGrand || clef === 'treble') this._drawTimeSig(ctx, tsX, trebleTopY, lineGap, timeSig);
-      if (isGrand || clef === 'bass') this._drawTimeSig(ctx, tsX, bassTopY, lineGap, timeSig);
-    }
-
-    const noteToY = (midi, handHint) => {
+    const noteToY = (midi, handHint, preferFlat = false) => {
       const useBass = clef === 'bass' || (isGrand && (handHint === 'lh' || (handHint !== 'rh' && midi < 60)));
-      const step = midiToDiatonicStep(midi);
+      const step = midiToDiatonicStep(midi, preferFlat);
       return useBass
         ? bassTopY + staffHeight - (step - BASS_BOTTOM_STEP) * halfGap
         : trebleTopY + staffHeight - (step - TREBLE_BOTTOM_STEP) * halfGap;
@@ -118,27 +133,87 @@ export class StaffRenderer {
         : { top: trebleTopY, bottom: trebleTopY + staffHeight, mid: trebleTopY + lineGap * 2 };
     };
 
-    const clipLeft = leftMargin + (freePlayMode ? 52 : 76);
+    // Draw initial key signature + time signature
+    if (!freePlayMode) {
+      const ksStartX = leftMargin + 48;
+      if (keySigCount !== 0) {
+        if (isGrand || clef === 'treble') this._drawKeySig(ctx, ksStartX, keySigCount, 'treble', trebleTopY, staffHeight, halfGap, lineGap);
+        if (isGrand || clef === 'bass') this._drawKeySig(ctx, ksStartX, keySigCount, 'bass', bassTopY, staffHeight, halfGap, lineGap);
+      }
+      const tsX = ksStartX + (keySigWidth > 0 ? keySigWidth + 12 : 8);
+      if (isGrand || clef === 'treble') this._drawTimeSig(ctx, tsX, trebleTopY, lineGap, timeSig, '#44403C');
+      if (isGrand || clef === 'bass') this._drawTimeSig(ctx, tsX, bassTopY, lineGap, timeSig, '#44403C');
+    }
+
+    const clipLeft = headerEndX;
     ctx.save();
     ctx.beginPath();
     ctx.rect(clipLeft, 0, rightMargin - clipLeft, h);
     ctx.clip();
 
     if (!freePlayMode && events.length > 0) {
-      const beatsPerMeasure = timeSig[0];
-      const totalBeats = events[events.length - 1].beat + events[events.length - 1].duration;
+      // Draw variable barlines & mid-song modulation / time-signature markers
+      const linesToDraw = barlines.length > 0
+        ? barlines
+        : this._fallbackBarlines(events, timeSig);
 
-      ctx.strokeStyle = '#D6D0C4';
-      ctx.lineWidth = 1.2;
-      for (let b = beatsPerMeasure; b <= totalBeats; b += beatsPerMeasure) {
-        const bx = playheadX + (b - currentBeat) * this.pixelsPerBeat - this.pixelsPerBeat * 0.32;
-        if (bx < clipLeft - 10 || bx > rightMargin + 10) continue;
-        ctx.beginPath();
-        ctx.moveTo(bx, topY);
-        ctx.lineTo(bx, botY);
-        ctx.stroke();
+      for (const bl of linesToDraw) {
+        const bx = playheadX + (bl.beat - currentBeat) * this.pixelsPerBeat - this.pixelsPerBeat * 0.34;
+        if (bx < clipLeft - 90 || bx > rightMargin + 60) continue;
+
+        if (bl.double && bl.section) {
+          // Double barline for modulation / meter / tempo change
+          ctx.strokeStyle = '#B45309';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(bx - 3, topY);
+          ctx.lineTo(bx - 3, botY);
+          ctx.moveTo(bx + 1, topY);
+          ctx.lineTo(bx + 1, botY);
+          ctx.stroke();
+
+          const sec = bl.section;
+          let cursorX = bx + 11;
+
+          // Inline key signature accidentals if key changed
+          if (sec.hasKeyChange) {
+            const nextKs = getKeySignatureCount(sec.key);
+            if (nextKs !== 0) {
+              if (isGrand || clef === 'treble') this._drawKeySig(ctx, cursorX, nextKs, 'treble', trebleTopY, staffHeight, halfGap, lineGap, '#B45309');
+              if (isGrand || clef === 'bass') this._drawKeySig(ctx, cursorX, nextKs, 'bass', bassTopY, staffHeight, halfGap, lineGap, '#B45309');
+              cursorX += Math.abs(nextKs) * (lineGap * 0.72) + 8;
+            }
+          }
+
+          // Inline new time signature if meter changed (e.g. 4/4 -> 3/8)
+          if (sec.hasTimeSigChange) {
+            if (isGrand || clef === 'treble') this._drawTimeSig(ctx, cursorX + 4, trebleTopY, lineGap, sec.timeSig, '#B45309');
+            if (isGrand || clef === 'bass') this._drawTimeSig(ctx, cursorX + 4, bassTopY, lineGap, sec.timeSig, '#B45309');
+          }
+
+          // Clear pill badge above the staff announcing the modulation / meter / tempo change
+          const parts = [];
+          if (sec.label) {
+            parts.push(sec.label);
+          } else {
+            if (sec.hasKeyChange) parts.push(formatKeyDisplay(sec.key));
+            if (sec.hasTimeSigChange) parts.push(`${sec.timeSig[0]}/${sec.timeSig[1]}`);
+            if (sec.hasBpmChange) parts.push(`♩=${sec.bpm}`);
+          }
+          if (parts.length > 0) {
+            this._drawSectionPill(ctx, bx + 4, Math.max(14, topY - lineGap * 2.15), parts.join(' · '));
+          }
+        } else {
+          ctx.strokeStyle = '#D6D0C4';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.moveTo(bx, topY);
+          ctx.lineTo(bx, botY);
+          ctx.stroke();
+        }
       }
 
+      // Playhead line
       ctx.strokeStyle = liveWrongFlash > 0 ? '#DC2626' : '#D97706';
       ctx.lineWidth = 2;
       ctx.setLineDash([4, 4]);
@@ -148,6 +223,7 @@ export class StaffRenderer {
       ctx.stroke();
       ctx.setLineDash([]);
 
+      // Draw notes
       for (let i = 0; i < events.length; i++) {
         const ev = events[i];
         if (ev.isRest) continue;
@@ -156,33 +232,39 @@ export class StaffRenderer {
 
         const status = statuses[i] || (i === activeIndex ? 'active' : 'pending');
         const color = status === 'active' ? '#D97706' : status === 'hit' ? '#16A34A' : status === 'missed' ? '#DC2626' : '#1C1917';
+        const preferFlat = isFlatKey(ev.key || key);
 
         const groups = new Map();
         ev.notes.forEach((midi, ni) => {
           const handHint = ev.hand === 'both' ? (midi < 60 ? 'lh' : 'rh') : ev.hand;
           const bounds = noteStaffBounds(midi, handHint);
           if (!groups.has(bounds.top)) groups.set(bounds.top, { bounds, items: [] });
-          groups.get(bounds.top).items.push({ midi, y: noteToY(midi, handHint), finger: ev.fingers[ni] ?? null });
+          groups.get(bounds.top).items.push({
+            midi,
+            y: noteToY(midi, handHint, preferFlat),
+            finger: ev.fingers[ni] ?? null
+          });
         });
 
         for (const group of groups.values()) {
-          this._drawNoteGroup(ctx, x, group, ev.duration, lineGap, color, status === 'active', showNoteNames, showFingers);
+          this._drawNoteGroup(ctx, x, group, ev.duration, lineGap, color, status === 'active', showNoteNames, showFingers, preferFlat);
         }
       }
     }
 
     if (liveMidi !== null && liveMidi >= 36 && liveMidi <= 88) {
-      const y = noteToY(liveMidi, null);
+      const preferFlat = !freePlayMode && isFlatKey(key);
+      const y = noteToY(liveMidi, null, preferFlat);
       const bounds = noteStaffBounds(liveMidi, null);
       ctx.save();
       this._drawLedgerLines(ctx, playheadX, y, bounds, lineGap, freePlayMode ? '#1C1917' : '#0284C7');
       if (freePlayMode) {
         this._drawNoteHead(ctx, playheadX, y, lineGap, '#D97706', false, true);
-        if (isMidiSharp(liveMidi)) this._drawSharp(ctx, playheadX - lineGap * 1.15, y, lineGap, '#D97706');
+        if (isMidiSharp(liveMidi)) this._drawAccidental(ctx, playheadX - lineGap * 1.15, y, lineGap, '#D97706', false);
         ctx.fillStyle = '#1C1917';
         ctx.font = '700 13px -apple-system, BlinkMacSystemFont, sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText(midiToShortName(liveMidi), playheadX, y - lineGap * 1.2);
+        ctx.fillText(midiToShortName(liveMidi, false), playheadX, y - lineGap * 1.2);
       } else {
         ctx.strokeStyle = 'rgba(2, 132, 199, 0.85)';
         ctx.fillStyle = 'rgba(2, 132, 199, 0.22)';
@@ -196,6 +278,60 @@ export class StaffRenderer {
     }
 
     ctx.restore();
+  }
+
+  _fallbackBarlines(events, timeSig) {
+    const out = [];
+    const last = events[events.length - 1];
+    const total = last.beat + last.duration;
+    const measureLen = timeSig[0] * (4 / (timeSig[1] || 4));
+    for (let b = measureLen; b < total - 1e-4; b += measureLen) {
+      out.push({ beat: b, double: false, section: null });
+    }
+    return out;
+  }
+
+  _drawSectionPill(ctx, x, y, text) {
+    ctx.save();
+    ctx.font = '700 11px -apple-system, BlinkMacSystemFont, sans-serif';
+    const padX = 7;
+    const tw = ctx.measureText(text).width;
+    const pw = tw + padX * 2;
+    const ph = 18;
+    const ry = y - ph / 2;
+
+    ctx.fillStyle = '#FEF3C7';
+    ctx.strokeStyle = '#F59E0B';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    if (typeof ctx.roundRect === 'function') {
+      ctx.roundRect(x, ry, pw, ph, 9);
+    } else {
+      ctx.rect(x, ry, pw, ph);
+    }
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#92400E';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, x + padX, y + 0.5);
+    ctx.restore();
+  }
+
+  _drawKeySig(ctx, startX, count, staffType, topY, staffHeight, halfGap, gap, color = '#44403C') {
+    const isFlat = count < 0;
+    const n = Math.min(6, Math.abs(count));
+    const midis = staffType === 'bass'
+      ? (isFlat ? BASS_FLAT_MIDIS : BASS_SHARP_MIDIS)
+      : (isFlat ? TREBLE_FLAT_MIDIS : TREBLE_SHARP_MIDIS);
+    const bottomStep = staffType === 'bass' ? BASS_BOTTOM_STEP : TREBLE_BOTTOM_STEP;
+
+    for (let i = 0; i < n; i++) {
+      const step = midiToDiatonicStep(midis[i], false);
+      const y = topY + staffHeight - (step - bottomStep) * halfGap;
+      this._drawAccidental(ctx, startX + i * (gap * 0.72), y, gap, color, isFlat);
+    }
   }
 
   _drawFiveLines(ctx, x1, x2, topY, gap) {
@@ -267,9 +403,9 @@ export class StaffRenderer {
     ctx.restore();
   }
 
-  _drawTimeSig(ctx, x, topY, gap, [num, den]) {
+  _drawTimeSig(ctx, x, topY, gap, [num, den], color = '#44403C') {
     ctx.save();
-    ctx.fillStyle = '#44403C';
+    ctx.fillStyle = color;
     ctx.font = `700 ${Math.round(gap * 1.7)}px Georgia, "Times New Roman", serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -328,17 +464,17 @@ export class StaffRenderer {
     ctx.restore();
   }
 
-  _drawSharp(ctx, x, y, gap, color) {
+  _drawAccidental(ctx, x, y, gap, color, isFlat = false) {
     ctx.save();
     ctx.fillStyle = color;
-    ctx.font = `700 ${Math.round(gap * 1.35)}px -apple-system, BlinkMacSystemFont, sans-serif`;
+    ctx.font = `700 ${Math.round(gap * 1.38)}px -apple-system, BlinkMacSystemFont, sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('♯', x, y + 1);
+    ctx.fillText(isFlat ? '♭' : '♯', x, y + (isFlat ? -1 : 1));
     ctx.restore();
   }
 
-  _drawNoteGroup(ctx, x, group, duration, gap, color, isActive, showNoteNames, showFingers) {
+  _drawNoteGroup(ctx, x, group, duration, gap, color, isActive, showNoteNames, showFingers, preferFlat = false) {
     const items = group.items.slice().sort((a, b) => a.y - b.y);
     const isWhole = duration >= 4;
     const isHollow = duration >= 2;
@@ -368,7 +504,6 @@ export class StaffRenderer {
       ctx.lineTo(stemX, yEnd);
       ctx.stroke();
 
-      // Eighth-note flag
       if (isEighth) {
         ctx.beginPath();
         ctx.moveTo(stemX, yEnd);
@@ -385,7 +520,7 @@ export class StaffRenderer {
     for (const it of items) {
       this._drawNoteHead(ctx, x, it.y, gap, color, isHollow, isActive);
       if (isMidiSharp(it.midi)) {
-        this._drawSharp(ctx, x - gap * 1.15, it.y, gap, color);
+        this._drawAccidental(ctx, x - gap * 1.15, it.y, gap, color, preferFlat);
       }
       if (isDotted) {
         ctx.save();
@@ -404,7 +539,7 @@ export class StaffRenderer {
     ctx.textBaseline = 'middle';
 
     if (showNoteNames) {
-      const label = items.map(it => midiToShortName(it.midi)).reverse().join('+');
+      const label = items.map(it => midiToShortName(it.midi, preferFlat)).reverse().join('+');
       const ly = Math.max(group.bounds.bottom + gap * 1.55, labelAnchorBot + gap * 1.35);
       ctx.font = '700 12px -apple-system, BlinkMacSystemFont, sans-serif';
       ctx.fillStyle = isActive ? '#B45309' : '#57534E';
