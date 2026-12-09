@@ -18,23 +18,24 @@ Return ONLY valid JSON (no extra commentary) using this exact schema:
   "group": "Optional Group Name (e.g. Classical, Anime, Practice)",
   "difficulty": "beginner",
   "clef": "treble",
-  "timeSig": [4, 4],
+  "timeSig": "4/4",
   "bpm": 84,
   "tip": "Short 1-sentence playing tip for a beginner.",
   "notes": [
     ["C4", 1, 1],
     ["E4", 1, 3],
     ["G4", 2, 5],
-    [["C3", "C4"], 2, [5, 1]],
+    [["C3", "C4"], 2, "5+1"],
     ["REST", 1]
   ]
 }
 
 Rules:
+- Use string format for "timeSig" like "4/4" or "3/4".
 - Each item in "notes" is [noteOrChord, beats, fingerOrFingers].
 - Use standard pitch names with octave: C3–C5 is best for beginners (Middle C = C4). Sharps (#) and flats (b) are supported (e.g. "F#4", "Bb3").
 - "beats": 4 = whole, 2 = half, 1.5 = dotted quarter, 1 = quarter, 0.5 = eighth.
-- For chords or two-hand simultaneous notes, pass arrays: [["C4", "E4", "G4"], 2, [1, 3, 5]] or [["C3", "E4"], 1, [5, 3]].
+- For chords or two-hand simultaneous notes, pass a note array and a "+" finger string: [["C4", "E4", "G4"], 2, "1+3+5"] or [["C3", "E4"], 1, "5+3"].
 - For rests, use ["REST", beats].
 - Set "clef" to "treble" (right hand only, notes >= C4), "bass" (left hand only, notes < C4), or "grand" (both hands).
 - Keep the arrangement musical, accurate to the melody, and comfortable for the requested difficulty (16–40 notes).
@@ -52,7 +53,7 @@ Rules:
 | `group` | No | Optional folder/group name (auto-matched or created on import) |
 | `difficulty` | No | `"beginner"`, `"intermediate"`, etc. |
 | `clef` | No | `"treble"`, `"bass"`, or `"grand"` (auto-detected if omitted) |
-| `timeSig` | No | `[beatsPerBar, beatUnit]`, default `[4, 4]` |
+| `timeSig` | No | `"4/4"` string or `[4, 4]` array, default `[4, 4]` |
 | `bpm` | No | Default tempo in beats per minute (40–160), default `84` |
 | `tip` | No | Short practice hint shown above the keyboard |
 
