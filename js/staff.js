@@ -57,7 +57,11 @@ export class StaffRenderer {
       showFingers = true,
       liveMidi = null,
       liveWrongFlash = 0,
-      freePlayMode = false
+      freePlayMode = false,
+      holdCheckOn = true,
+      activeHold = null,
+      holdResults = {},
+      judgement = null
     } = state;
 
     ctx.clearRect(0, 0, w, h);
@@ -223,16 +227,19 @@ export class StaffRenderer {
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Draw notes
+      // Draw notes (and duration / hold bars when Hold Check is on)
       for (let i = 0; i < events.length; i++) {
         const ev = events[i];
         if (ev.isRest) continue;
         const x = playheadX + (ev.beat - currentBeat) * this.pixelsPerBeat;
-        if (x < clipLeft - 45 || x > rightMargin + 45) continue;
+        const barW = Math.max(12, ev.duration * this.pixelsPerBeat * 0.84);
+        if (x + barW < clipLeft - 45 || x > rightMargin + 45) continue;
 
         const status = statuses[i] || (i === activeIndex ? 'active' : 'pending');
         const color = status === 'active' ? '#D97706' : status === 'hit' ? '#16A34A' : status === 'missed' ? '#DC2626' : '#1C1917';
         const preferFlat = isFlatKey(ev.key || key);
+        const isHoldingThis = activeHold && activeHold.eventIndex === i && !activeHold.ended;
+        const holdRes = holdResults ? holdResults[i] : null;
 
         const groups = new Map();
         ev.notes.forEach((midi, ni) => {
@@ -246,8 +253,58 @@ export class StaffRenderer {
           });
         });
 
+        // Target length guide rail & actual hold progress fill behind noteheads
+        if (holdCheckOn && barW >= 18) {
+          const barH = Math.max(5, lineGap * 0.44);
+          const startX = x + lineGap * 0.55;
+          const railW = Math.max(8, barW - lineGap * 0.65);
+
+          for (const group of groups.values()) {
+            for (const it of group.items) {
+              ctx.save();
+              ctx.fillStyle = status === 'active' || isHoldingThis
+                ? 'rgba(217, 119, 6, 0.14)'
+                : 'rgba(120, 113, 108, 0.10)';
+              ctx.beginPath();
+              if (typeof ctx.roundRect === 'function') {
+                ctx.roundRect(startX, it.y - barH / 2, railW, barH, barH / 2);
+              } else {
+                ctx.rect(startX, it.y - barH / 2, railW, barH);
+              }
+              ctx.fill();
+
+              let ratio = 0;
+              let fillColor = null;
+              if (isHoldingThis) {
+                ratio = Math.min(1.15, activeHold.heldSec / Math.max(0.08, activeHold.targetSec));
+                fillColor = ratio >= 0.72 ? 'rgba(22, 163, 74, 0.72)' : 'rgba(217, 119, 6, 0.68)';
+              } else if (holdRes) {
+                ratio = Math.min(1.15, holdRes.ratio);
+                fillColor = holdRes.grade === 'good'
+                  ? 'rgba(22, 163, 74, 0.62)'
+                  : holdRes.grade === 'long'
+                    ? 'rgba(2, 132, 199, 0.58)'
+                    : 'rgba(234, 88, 12, 0.60)';
+              }
+
+              if (fillColor && ratio > 0.02) {
+                const fw = Math.max(4, railW * Math.min(1.08, ratio));
+                ctx.fillStyle = fillColor;
+                ctx.beginPath();
+                if (typeof ctx.roundRect === 'function') {
+                  ctx.roundRect(startX, it.y - barH / 2, fw, barH, barH / 2);
+                } else {
+                  ctx.rect(startX, it.y - barH / 2, fw, barH);
+                }
+                ctx.fill();
+              }
+              ctx.restore();
+            }
+          }
+        }
+
         for (const group of groups.values()) {
-          this._drawNoteGroup(ctx, x, group, ev.duration, lineGap, color, status === 'active', showNoteNames, showFingers, preferFlat);
+          this._drawNoteGroup(ctx, x, group, ev.duration, lineGap, color, status === 'active' || isHoldingThis, showNoteNames, showFingers, preferFlat);
         }
       }
     }
@@ -278,6 +335,44 @@ export class StaffRenderer {
     }
 
     ctx.restore();
+
+    // Floating Timing / Length Judgement Callout above playhead
+    if (!freePlayMode && judgement && judgement.alpha > 0.02) {
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, judgement.alpha);
+      const jy = Math.max(18, topY - lineGap * 2.2) - (1 - Math.min(1, judgement.alpha)) * 8;
+      const palette = {
+        perfect: { bg: '#DCFCE7', border: '#22C55E', fg: '#166534' },
+        good:    { bg: '#E0F2FE', border: '#38BDF8', fg: '#075985' },
+        warn:    { bg: '#FFEDD5', border: '#FB923C', fg: '#9A3412' },
+        miss:    { bg: '#FEE2E2', border: '#F87171', fg: '#991B1B' }
+      }[judgement.tone] || { bg: '#FEF3C7', border: '#F59E0B', fg: '#92400E' };
+
+      const label = judgement.subtext ? `${judgement.text} · ${judgement.subtext}` : judgement.text;
+      ctx.font = '700 12px -apple-system, BlinkMacSystemFont, sans-serif';
+      const tw = ctx.measureText(label).width;
+      const pw = tw + 16;
+      const ph = 22;
+      const px = Math.max(12, Math.min(w - pw - 12, playheadX - pw / 2));
+
+      ctx.fillStyle = palette.bg;
+      ctx.strokeStyle = palette.border;
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      if (typeof ctx.roundRect === 'function') {
+        ctx.roundRect(px, jy - ph / 2, pw, ph, 11);
+      } else {
+        ctx.rect(px, jy - ph / 2, pw, ph);
+      }
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = palette.fg;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, px + pw / 2, jy + 0.5);
+      ctx.restore();
+    }
   }
 
   _fallbackBarlines(events, timeSig) {

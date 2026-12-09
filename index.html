@@ -71,6 +71,7 @@
 
             <button id="btn-names" class="icon-btn active" title="Show note letter names">A B C</button>
             <button id="btn-fingers" class="icon-btn active" title="Show finger numbers">1–5</button>
+            <button id="btn-hold" class="icon-btn active" title="Evaluate note hold duration (length)">Hold Check</button>
             <div class="metro-group">
               <button id="btn-metro" class="icon-btn" title="Toggle audio & visual metronome">Metronome</button>
               <select id="metro-sound-select" class="metro-select" title="Metronome sound">
@@ -125,6 +126,8 @@
         <section id="feedback-strip" class="feedback-strip">
           <div id="feedback-msg" class="feedback-msg">Ready to play</div>
           <div class="feedback-stats">
+            <span id="stat-timing" class="judge-pill" style="display:none;"></span>
+            <span id="stat-length" class="judge-pill" style="display:none;"></span>
             <span id="stat-progress">0 / 0 notes</span>
             <span id="stat-accuracy">Accuracy: 100%</span>
           </div>

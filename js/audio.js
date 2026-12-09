@@ -231,6 +231,10 @@ export class MicListener {
     this.peakRmsSinceTrigger = 0;
     this.minRmsSinceTrigger = Infinity;
     this.sawValleySinceTrigger = false;
+    this.triggeredMidis = [];
+    this.triggeredPeakDb = -100;
+    this.sawNoteDip = false;
+    this.lastFastJumpRatio = 1.0;
     this.currentHeldMidi = null;
     this.suppressUntil = 0;
     this.hasPrevSpectrum = false;
@@ -276,12 +280,16 @@ export class MicListener {
     this.lastTriggerTime = now;
     this.lastAttackTime = 0;
     this.lastStrongAttackTime = 0;
+    this.triggeredMidis = midis.slice();
     if (midis.length === 1) {
       this.currentHeldMidi = midis[0];
     }
     this.peakRmsSinceTrigger = Math.max(this.lastRms, this.prevRms);
     this.minRmsSinceTrigger = this.lastRms;
     this.sawValleySinceTrigger = false;
+    this.sawNoteDip = false;
+    const m = this.measureNotes(midis);
+    this.triggeredPeakDb = m ? m.avgDb : -100;
     if (this.recentDeltaBuf) {
       this.recentDeltaBuf.fill(0);
     }
@@ -339,18 +347,18 @@ export class MicListener {
 
     this.lpFilter = this.ctx.createBiquadFilter();
     this.lpFilter.type = 'lowpass';
-    this.lpFilter.frequency.value = 4200;
+    this.lpFilter.frequency.value = 5500;
     this.lpFilter.Q.value = 0.707;
 
-    // Fast time-domain analyser for low-latency YIN pitch detection
+    // Fast time-domain analyser for low-latency YIN pitch detection & dual-window onset
     this.timeAnalyser = this.ctx.createAnalyser();
     this.timeAnalyser.fftSize = 4096;
     this.timeAnalyser.smoothingTimeConstant = 0.0;
 
-    // High-resolution frequency analyser (~5.86 Hz/bin at 48 kHz) for bass & chord separation
+    // High-resolution raw frequency analyser (~5.86 Hz/bin at 48 kHz, zero smoothing lag)
     this.freqAnalyser = this.ctx.createAnalyser();
     this.freqAnalyser.fftSize = 8192;
-    this.freqAnalyser.smoothingTimeConstant = 0.22;
+    this.freqAnalyser.smoothingTimeConstant = 0.0;
 
     // Zero-gain sink keeps WebKit/Safari actively pulling MediaStream frames without feedback
     this.silentGain = this.ctx.createGain();
@@ -441,21 +449,31 @@ export class MicListener {
     this._readTimeDomain();
     this.freqAnalyser.getFloatFrequencyData(this.freqBuf);
 
-    // Compute RMS over the NEWEST 2048 samples (~42 ms at 48 kHz) for crisp response
-    const rmsLen = 2048;
-    const rmsStart = this.timeBuf.length - rmsLen;
-    let sumSq = 0;
-    for (let i = rmsStart; i < this.timeBuf.length; i++) {
+    // Dual-window RMS: fast 512-sample (~10.6ms) attack window vs preceding 1024-sample (~21.3ms) window
+    const len = this.timeBuf.length;
+    const fastLen = 512;
+    const prevWinLen = 1024;
+    let fastSq = 0;
+    for (let i = len - fastLen; i < len; i++) {
       const v = this.timeBuf[i];
-      sumSq += v * v;
+      fastSq += v * v;
     }
-    const rms = Math.sqrt(sumSq / rmsLen);
+    let beforeSq = 0;
+    for (let i = len - fastLen - prevWinLen; i < len - fastLen; i++) {
+      const v = this.timeBuf[i];
+      beforeSq += v * v;
+    }
+    const rmsFast = Math.sqrt(fastSq / fastLen);
+    const rmsBefore = Math.sqrt(beforeSq / prevWinLen);
+    const rms = Math.sqrt((fastSq + beforeSq) / (fastLen + prevWinLen));
+    const fastJumpRatio = rmsFast / Math.max(0.0004, rmsBefore);
     this.lastRms = rms;
+    this.lastFastJumpRatio = fastJumpRatio;
 
     // Update spectral delta & rolling recent attack buffer across piano bins
     const binHz = this.ctx.sampleRate / this.freqAnalyser.fftSize;
     const fluxLo = Math.max(1, Math.floor(60 / binHz));
-    const fluxHi = Math.min(this.freqBuf.length - 1, Math.ceil(2600 / binHz));
+    const fluxHi = Math.min(this.freqBuf.length - 1, Math.ceil(3600 / binHz));
 
     let posFluxSum = 0;
     let fluxActiveBins = 0;
@@ -465,8 +483,8 @@ export class MicListener {
         const prev = Number.isFinite(this.prevFreqBuf[i]) ? this.prevFreqBuf[i] : -120;
         const d = cur - prev;
         this.deltaFreqBuf[i] = d;
-        this.recentDeltaBuf[i] = Math.max(this.recentDeltaBuf[i] * 0.84, d > 0 ? d : 0);
-        if (i >= fluxLo && i <= fluxHi && cur > -74 && d > 1.5) {
+        this.recentDeltaBuf[i] = Math.max(this.recentDeltaBuf[i] * 0.80, d > 0 ? d : 0);
+        if (i >= fluxLo && i <= fluxHi && cur > -74 && d > 1.8) {
           posFluxSum += d;
           fluxActiveBins++;
         }
@@ -491,7 +509,7 @@ export class MicListener {
           this.onCalibrationDone(p90, this.getEffectiveThreshold());
         }
       }
-      return { rms, threshold: this.getEffectiveThreshold(), freq: null, midi: null, cents: 0, confidence: 0, stableCount: 0, isNewOnset: false, attackDetected: false };
+      return { rms, rmsFast, fastJumpRatio, threshold: this.getEffectiveThreshold(), freq: null, midi: null, cents: 0, confidence: 0, stableCount: 0, isNewOnset: false, attackDetected: false };
     }
 
     const threshold = this.getEffectiveThreshold();
@@ -501,7 +519,7 @@ export class MicListener {
       this.ambientFloor = this.ambientFloor === 0 ? rms : (this.ambientFloor * 0.985 + rms * 0.015);
     }
 
-    // Track post-trigger decay valley so natural 3-string beating doesn't mimic a fresh key strike
+    // Track post-trigger decay valley & per-note damper release dip
     if (rms > this.peakRmsSinceTrigger && (now - this.lastTriggerTime) < 120) {
       this.peakRmsSinceTrigger = rms;
     }
@@ -511,23 +529,39 @@ export class MicListener {
     if (rms < this.peakRmsSinceTrigger * 0.68 || rms < threshold * 1.15) {
       this.sawValleySinceTrigger = true;
     }
+    if (this.triggeredMidis.length > 0) {
+      const m = this.measureNotes(this.triggeredMidis);
+      if (m) {
+        if ((now - this.lastTriggerTime) < 110 && m.avgDb > this.triggeredPeakDb) {
+          this.triggeredPeakDb = m.avgDb;
+        } else if (m.avgDb < this.triggeredPeakDb - 7.5 || m.minSnr < 5.5) {
+          this.sawNoteDip = true;
+        }
+      }
+    }
 
-    // Detect acoustic piano hammer attack via RMS jump OR positive spectral flux
-    const rmsJump = rms > this.prevRms * 1.26 && rms > threshold * 1.1;
+    // Detect acoustic piano hammer attack via 10ms dual-window jump, RMS jump, OR spectral flux
+    const fastHammerStrike = fastJumpRatio >= 1.48 && rmsFast > threshold * 1.05;
+    const rmsJump = rms > this.prevRms * 1.24 && rms > threshold * 1.05;
     const fluxAvg = fluxActiveBins > 0 ? posFluxSum / Math.max(12, fluxActiveBins) : 0;
     const fluxJump = fluxActiveBins >= 5 && fluxAvg > 2.8 && rms > threshold;
-    const attackDetected = rmsJump || fluxJump;
+    const attackDetected = fastHammerStrike || rmsJump || fluxJump;
 
-    // Stricter hammer-strike check used specifically when repeating the exact same key
-    const strongRmsJump = rms > this.prevRms * 1.52 && rms > threshold * 1.3;
-    const valleyRebound = this.sawValleySinceTrigger && rms > this.minRmsSinceTrigger * 1.48 && rms > threshold * 1.2;
-    const strongFluxStrike = fluxActiveBins >= 8 && fluxAvg > 4.6 && rms > this.prevRms * 1.22 && rms > threshold * 1.25;
-    const strongAttackDetected = strongRmsJump || valleyRebound || strongFluxStrike;
+    // Sharp re-strike check for repeating the exact same key:
+    // - 10ms dual-window jump catches even light re-strikes while ignoring slow 3-string sustain beating!
+    // - OR rebound after damper release / energy valley
+    const sharpHammer = fastJumpRatio >= 1.54 && rmsFast > threshold * 1.15;
+    const strongRmsJump = rms > this.prevRms * 1.48 && rms > threshold * 1.25;
+    const dipRebound = (this.sawNoteDip || this.sawValleySinceTrigger)
+      && (fastJumpRatio >= 1.32 || rms > this.minRmsSinceTrigger * 1.38)
+      && rmsFast > threshold * 1.1;
+    const strongFluxStrike = fluxActiveBins >= 7 && fluxAvg > 4.4 && fastJumpRatio >= 1.25 && rms > threshold * 1.15;
+    const strongAttackDetected = sharpHammer || strongRmsJump || dipRebound || strongFluxStrike;
 
     this.prevRms = this.prevRms * 0.68 + rms * 0.32;
 
     if (now < this.suppressUntil) {
-      return { rms, threshold, freq: null, midi: null, cents: 0, confidence: 0, stableCount: 0, isNewOnset: false, attackDetected: false };
+      return { rms, rmsFast, fastJumpRatio, threshold, freq: null, midi: null, cents: 0, confidence: 0, stableCount: 0, isNewOnset: false, attackDetected: false };
     }
 
     if (attackDetected) {
@@ -537,17 +571,18 @@ export class MicListener {
       this.lastStrongAttackTime = now;
     }
 
-    if (rms < threshold) {
+    if (rms < threshold && rmsFast < threshold) {
       this.stableCount = 0;
       this.lastMidi = null;
       this.currentHeldMidi = null;
       this.sawValleySinceTrigger = true;
-      return { rms, threshold, freq: null, midi: null, cents: 0, confidence: 0, stableCount: 0, isNewOnset: false, attackDetected: false };
+      this.sawNoteDip = true;
+      return { rms, rmsFast, fastJumpRatio, threshold, freq: null, midi: null, cents: 0, confidence: 0, stableCount: 0, isNewOnset: false, attackDetected: false };
     }
 
     const yin = this._detectPitchYIN(this.timeBuf, this.ctx.sampleRate);
     if (!yin || yin.freq < 55 || yin.freq > 2100) {
-      return { rms, threshold, freq: null, midi: null, cents: 0, confidence: 0, stableCount: 0, isNewOnset: false, attackDetected };
+      return { rms, rmsFast, fastJumpRatio, threshold, freq: null, midi: null, cents: 0, confidence: 0, stableCount: 0, isNewOnset: false, attackDetected };
     }
 
     const correctedFreq = this._verifyOctaveFFT(yin.freq, binHz);
@@ -563,12 +598,12 @@ export class MicListener {
     }
 
     let isNewOnset = false;
-    const recentAttack = (now - this.lastAttackTime) < 240;
-    const recentStrongAttack = (now - this.lastStrongAttackTime) < 220;
+    const recentAttack = (now - this.lastAttackTime) < 230;
+    const recentStrongAttack = (now - this.lastStrongAttackTime) < 210;
     if (this.stableCount >= 2) {
       const differentNote = midi !== this.currentHeldMidi;
-      const reStrike = !differentNote && recentStrongAttack && (now - this.lastTriggerTime > 230);
-      if ((differentNote && (now - this.lastTriggerTime > 65)) || reStrike) {
+      const reStrike = !differentNote && recentStrongAttack && (now - this.lastTriggerTime > 200);
+      if ((differentNote && (now - this.lastTriggerTime > 55)) || reStrike) {
         isNewOnset = true;
         this.currentHeldMidi = midi;
         this.lastTriggerTime = now;
@@ -577,11 +612,14 @@ export class MicListener {
         this.peakRmsSinceTrigger = rms;
         this.minRmsSinceTrigger = rms;
         this.sawValleySinceTrigger = false;
+        this.sawNoteDip = false;
       }
     }
 
     return {
       rms,
+      rmsFast,
+      fastJumpRatio,
       threshold,
       freq: correctedFreq,
       midi: this.stableCount >= 2 ? midi : null,
@@ -590,6 +628,45 @@ export class MicListener {
       stableCount: this.stableCount,
       isNewOnset,
       attackDetected: recentAttack
+    };
+  }
+
+  /**
+   * Measures the current live spectral level & SNR of specific MIDI notes.
+   * Used both to track acoustic note sustain/hold duration and detect piano damper release.
+   */
+  measureNotes(midis) {
+    if (!this.active || !this.freqAnalyser || !this.ctx || !midis || midis.length === 0) return null;
+    const binHz = this.ctx.sampleRate / this.freqAnalyser.fftSize;
+    let sumDb = 0;
+    let minDb = Infinity;
+    let minSnr = Infinity;
+    let maxRise = 0;
+    let minDelta = Infinity;
+
+    for (const midi of midis) {
+      const ev = this._noteSpectralEvidence(midi, binHz);
+      const isBass = midi < 55;
+      const f1 = midiToFreq(midi);
+      const peak2 = this._peakAroundBuf(this.freqBuf, f1 * 2, binHz);
+      const effDb = isBass ? Math.max(ev.peak1, peak2) : ev.peak1;
+      const effSnr = isBass ? Math.max(ev.snr1, ev.snr2) : ev.snr1;
+      const d1 = this._peakAroundBuf(this.deltaFreqBuf, f1, binHz);
+
+      sumDb += effDb;
+      if (effDb < minDb) minDb = effDb;
+      if (effSnr < minSnr) minSnr = effSnr;
+      if (ev.rise1 > maxRise) maxRise = ev.rise1;
+      if (ev.rise2 > maxRise) maxRise = ev.rise2;
+      if (d1 < minDelta) minDelta = d1;
+    }
+
+    return {
+      avgDb: sumDb / midis.length,
+      minDb,
+      minSnr,
+      maxRise,
+      minDelta
     };
   }
 
@@ -605,27 +682,28 @@ export class MicListener {
     if (now < this.suppressUntil) return false;
 
     const binHz = this.ctx.sampleRate / this.freqAnalyser.fftSize;
-    const hasGlobalAttack = (now - this.lastAttackTime) < 280;
-    const hasStrongAttack = (now - this.lastStrongAttackTime) < 220;
+    const hasGlobalAttack = (now - this.lastAttackTime) < 260;
+    const hasStrongAttack = (now - this.lastStrongAttackTime) < 210;
 
     if (targetMidis.length === 1) {
       const midi = targetMidis[0];
       const ev = this._noteSpectralEvidence(midi, binHz);
       const isBass = midi < 55;
       const strongPresence = isBass
-        ? (ev.snr1 >= 6.5 && ev.snr2 >= 9.5 && ev.snr3 >= 6.5)
-        : (ev.snr1 >= 10.5 && (ev.snr2 >= 6.5 || ev.snr1 >= 16));
+        ? (ev.snr1 >= 6.0 && ev.snr2 >= 9.0 && ev.snr3 >= 6.0)
+        : (ev.snr1 >= 10.0 && (ev.snr2 >= 6.0 || ev.snr1 >= 15));
 
       if (!strongPresence) return false;
 
       if (isRepeat) {
-        // Repeating the exact same key: require unmistakable hammer re-strike (never trigger on sustain beating)
-        if ((now - this.lastTriggerTime) < 230) return false;
-        const clearSpectralStrike = ev.rise1 >= 10.5 && ev.rise2 >= 8.5 && this.sawValleySinceTrigger;
-        const strongAttackWithRise = hasStrongAttack && (ev.rise1 >= 6.5 || ev.rise2 >= 6.5);
-        if (!clearSpectralStrike && !strongAttackWithRise) return false;
+        // Repeating the exact same key:
+        // Accept after damper dip + fresh spectral rise, OR sharp 10ms hammer attack + rise
+        if ((now - this.lastTriggerTime) < 200) return false;
+        const postDipReStrike = (this.sawNoteDip || this.sawValleySinceTrigger) && (ev.rise1 >= 6.5 || ev.rise2 >= 7.0);
+        const sharpStrikeWithRise = hasStrongAttack && (ev.rise1 >= 6.5 || ev.rise2 >= 6.5);
+        if (!postDipReStrike && !sharpStrikeWithRise) return false;
       } else {
-        const freshRise = ev.rise1 >= 6.0 || ev.rise2 >= 6.5 || (hasGlobalAttack && (ev.rise1 >= 3.5 || ev.rise2 >= 4.0));
+        const freshRise = ev.rise1 >= 5.5 || ev.rise2 >= 6.0 || (hasGlobalAttack && (ev.rise1 >= 3.2 || ev.rise2 >= 3.8));
         if (requireFreshAttack && !freshRise) return false;
       }
 
@@ -660,7 +738,7 @@ export class MicListener {
       if (ev.rise1 >= 4.5 || ev.rise2 >= 5.0) anyFreshRise = true;
     }
 
-    if (isRepeat && !hasStrongAttack) return false;
+    if (isRepeat && !hasStrongAttack && !this.sawNoteDip) return false;
     if (requireFreshAttack && !anyFreshRise && !hasGlobalAttack) return false;
     return true;
   }

@@ -698,6 +698,22 @@ html, body {
   border-color: #86EFAC;
 }
 
+/* Timing & Hold Judgement Pills */
+.judge-pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 99px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--ink);
+  white-space: nowrap;
+}
+.judge-pill.perfect { background: var(--success-soft); border-color: #4ADE80; color: #166534; }
+.judge-pill.good    { background: #E0F2FE; border-color: #38BDF8; color: #075985; }
+.judge-pill.warn    { background: #FFEDD5; border-color: #FB923C; color: #9A3412; }
+.judge-pill.miss    { background: var(--danger-soft); border-color: #F87171; color: #991B1B; }
+
 @media (max-width: 860px) {
   .sidebar { position: absolute; top: 0; bottom: 0; left: 0; z-index: 30; box-shadow: var(--shadow-md); }
   .sidebar.collapsed { transform: translateX(-100%); width: 296px; }

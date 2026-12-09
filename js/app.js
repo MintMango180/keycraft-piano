@@ -18,6 +18,7 @@ const GROUPS_KEY = 'keycraft_groups_v1';
 const SONG_GROUP_MAP_KEY = 'keycraft_song_groups_v1';
 const MIC_SENS_KEY = 'keycraft_mic_sens_v1';
 const METRO_SOUND_KEY = 'keycraft_metro_sound_v1';
+const HOLD_CHECK_KEY = 'keycraft_hold_check_v1';
 
 const KEY_TO_MIDI = {
   z: 48, x: 50, c: 52, v: 53, b: 55, n: 57, m: 59,
@@ -66,6 +67,7 @@ class KeyCraftApp {
     this.bpm = 76;
     this.showNoteNames = true;
     this.showFingers = true;
+    this.holdCheckOn = this._loadHoldCheck();
     this.metronomeOn = false;
     this.metroSound = this._loadMetroSound();
 
@@ -76,6 +78,13 @@ class KeyCraftApp {
     this.wrongAttempts = 0;
     this.hitsCount = 0;
     this.completed = false;
+
+    // Timing & Note Duration (Hold) evaluation state
+    this.activeHold = null;
+    this.holdResults = {};
+    this.timingStats = { perfect: 0, good: 0, early: 0, late: 0, totalAbsMs: 0, count: 0 };
+    this.lengthStats = { good: 0, short: 0, long: 0, count: 0 };
+    this.judgement = null;
 
     this.isPlayingDemo = false;
     this.rhythmRunning = false;
@@ -127,6 +136,7 @@ class KeyCraftApp {
       bpmVal: document.getElementById('bpm-val'),
       btnNames: document.getElementById('btn-names'),
       btnFingers: document.getElementById('btn-fingers'),
+      btnHold: document.getElementById('btn-hold'),
       btnMetro: document.getElementById('btn-metro'),
       metroSoundSelect: document.getElementById('metro-sound-select'),
       staffCard: document.getElementById('staff-card'),
@@ -143,6 +153,8 @@ class KeyCraftApp {
       sensSlider: document.getElementById('sens-slider'),
       feedbackStrip: document.getElementById('feedback-strip'),
       feedbackMsg: document.getElementById('feedback-msg'),
+      statTiming: document.getElementById('stat-timing'),
+      statLength: document.getElementById('stat-length'),
       statProgress: document.getElementById('stat-progress'),
       statAccuracy: document.getElementById('stat-accuracy'),
       countinOverlay: document.getElementById('countin-overlay'),
@@ -183,6 +195,7 @@ class KeyCraftApp {
     };
 
     this.el.metroSoundSelect.value = this.metroSound;
+    this.el.btnHold.classList.toggle('active', this.holdCheckOn);
 
     this._buildKeyboard(48, 72);
     this._bindEvents();
@@ -956,6 +969,20 @@ class KeyCraftApp {
       this._updatePromptAndStats();
     });
 
+    this.el.btnHold.addEventListener('click', () => {
+      this.holdCheckOn = !this.holdCheckOn;
+      this.el.btnHold.classList.toggle('active', this.holdCheckOn);
+      try { localStorage.setItem(HOLD_CHECK_KEY, this.holdCheckOn ? '1' : '0'); } catch {}
+      if (!this.holdCheckOn && this.activeHold && !this.activeHold.ended) {
+        const wasAdvancing = this.activeHold.advancesWait;
+        this.activeHold = null;
+        if (wasAdvancing) this._advanceFromEvent();
+      }
+      if (!this.holdCheckOn) {
+        this.el.statLength.style.display = 'none';
+      }
+    });
+
     this.el.btnMetro.addEventListener('click', () => {
       this.metronomeOn = !this.metronomeOn;
       this.el.btnMetro.classList.toggle('active', this.metronomeOn);
@@ -1007,6 +1034,14 @@ class KeyCraftApp {
         this.keyElements.get(midi)?.classList.remove('pressed');
       }
     });
+  }
+
+  _loadHoldCheck() {
+    try {
+      const v = localStorage.getItem(HOLD_CHECK_KEY);
+      if (v === '0') return false;
+    } catch {}
+    return true;
   }
 
   _loadMetroSound() {
@@ -1208,6 +1243,13 @@ class KeyCraftApp {
     this.lastHitMidis = [];
     this.lastWrongMicKey = null;
     this.lastSectionBadgeKey = '';
+    this.activeHold = null;
+    this.holdResults = {};
+    this.timingStats = { perfect: 0, good: 0, early: 0, late: 0, totalAbsMs: 0, count: 0 };
+    this.lengthStats = { good: 0, short: 0, long: 0, count: 0 };
+    this.judgement = null;
+    this.el.statTiming.style.display = 'none';
+    this.el.statLength.style.display = 'none';
 
     this.el.completeOverlay.classList.remove('show');
     this.el.countinOverlay.classList.toggle('show', startRhythm);
@@ -1296,6 +1338,221 @@ class KeyCraftApp {
     this.keyFlashTimers.set(midi, setTimeout(() => el.classList.remove(cls), durationMs));
   }
 
+  _getNextPlayableIndex(fromIdx) {
+    let nextIdx = fromIdx + 1;
+    while (nextIdx < this.currentLesson.events.length && this.currentLesson.events[nextIdx].isRest) nextIdx++;
+    return nextIdx;
+  }
+
+  _setJudgement(text, subtext = '', tone = 'perfect') {
+    this.judgement = { text, subtext, tone, alpha: 1.45 };
+  }
+
+  _evaluateTiming(ev) {
+    const sec = getSectionAtBeat(this.currentLesson, ev.beat);
+    const effBpm = this._getEffectiveBpm(sec);
+    const qPerSec = effBpm / 60;
+    const diffBeats = this.currentBeat - ev.beat;
+    const diffMs = Math.round((diffBeats / qPerSec) * 1000);
+    const absMs = Math.abs(diffMs);
+    const signStr = `${diffMs >= 0 ? '+' : ''}${diffMs}ms`;
+
+    this.timingStats.count++;
+    this.timingStats.totalAbsMs += absMs;
+
+    let label;
+    let tone;
+    if (absMs <= 95) {
+      this.timingStats.perfect++;
+      label = 'Perfect!';
+      tone = 'perfect';
+    } else if (absMs <= 195) {
+      this.timingStats.good++;
+      label = diffMs < 0 ? 'Good (Early)' : 'Good (Late)';
+      tone = 'good';
+    } else {
+      if (diffMs < 0) this.timingStats.early++;
+      else this.timingStats.late++;
+      label = diffMs < 0 ? 'Early' : 'Late';
+      tone = 'warn';
+    }
+
+    this.el.statTiming.textContent = `Timing: ${label} (${signStr})`;
+    this.el.statTiming.className = `judge-pill ${tone}`;
+    this.el.statTiming.style.display = 'inline-block';
+    this._setJudgement(label, signStr, tone);
+  }
+
+  _startHold(ev, eventIndex, source, advancesWait) {
+    const sec = getSectionAtBeat(this.currentLesson, ev.beat);
+    const effBpm = this._getEffectiveBpm(sec);
+    const targetSec = Math.max(0.18, ev.duration / (effBpm / 60));
+    const m = (source === 'mic' && this.mic.active) ? this.mic.measureNotes(ev.notes) : null;
+
+    this.activeHold = {
+      eventIndex,
+      durationBeats: ev.duration,
+      notes: ev.notes.slice(),
+      source,
+      startTime: performance.now(),
+      targetSec,
+      heldSec: 0,
+      peakDb: m ? m.avgDb : -50,
+      prevDb: m ? m.avgDb : -50,
+      dropStreak: 0,
+      advancesWait,
+      ended: false
+    };
+
+    if (advancesWait) {
+      const preferFlat = isFlatKey(ev.key || this.currentLesson.key);
+      const noteText = ev.notes.map(n => midiToDisplayName(n, preferFlat)).join(' + ');
+      this._setFeedback(`Hold ${noteText}... (${targetSec.toFixed(1)}s)`, 'good');
+    }
+  }
+
+  _updateActiveHold(now, dt, micRes) {
+    const hold = this.activeHold;
+    if (!hold || hold.ended) return;
+
+    hold.heldSec += dt;
+    const ratio = hold.heldSec / Math.max(0.08, hold.targetSec);
+
+    // Check whether the note is still being held / sustained
+    let stillHolding = true;
+    if (hold.source === 'keyboard') {
+      stillHolding = hold.notes.every(m => this.pressedKeys.has(m));
+    } else if (hold.source === 'mic' && this.mic.active) {
+      const m = this.mic.measureNotes(hold.notes);
+      if (!m || !micRes) {
+        stillHolding = false;
+      } else {
+        // Track initial peak during first 140ms of attack
+        if (hold.heldSec < 0.14 && m.avgDb > hold.peakDb) {
+          hold.peakDb = m.avgDb;
+        }
+        const sharpDamperDrop = hold.heldSec > 0.08 && (m.avgDb < hold.prevDb - 8.0);
+        const softDrop = hold.heldSec > 0.08 && (
+          m.minSnr < 4.8 ||
+          m.avgDb < hold.peakDb - 18.5 ||
+          micRes.rms < micRes.threshold * 0.62
+        );
+
+        if (sharpDamperDrop) {
+          hold.dropStreak = 2;
+        } else if (softDrop) {
+          hold.dropStreak++;
+        } else {
+          hold.dropStreak = 0;
+        }
+        hold.prevDb = hold.prevDb * 0.45 + m.avgDb * 0.55;
+        stillHolding = hold.dropStreak < 2;
+      }
+    }
+
+    if (hold.advancesWait) {
+      const pct = Math.min(100, Math.round(ratio * 100));
+      const preferFlat = isFlatKey(this.currentLesson?.events[hold.eventIndex]?.key || this.currentLesson?.key);
+      const noteText = hold.notes.map(n => midiToDisplayName(n, preferFlat)).join(' + ');
+      this._setFeedback(`Holding ${noteText}: ${pct}% (${hold.heldSec.toFixed(1)}s / ${hold.targetSec.toFixed(1)}s)`, 'good');
+
+      // Wait Mode completes smoothly as soon as >= 84% of target length is held
+      if (ratio >= 0.84) {
+        this._finalizeActiveHold('completed-wait');
+        return;
+      }
+      if (!stillHolding && hold.heldSec >= 0.05) {
+        this._finalizeActiveHold('released');
+        return;
+      }
+    } else {
+      // Play-Along mode: check release or over-hold
+      const isLastNote = this._getNextPlayableIndex(hold.eventIndex) >= this.currentLesson.events.length;
+      const maxRatio = hold.durationBeats <= 0.5 ? 1.85 : 1.48;
+      if (!stillHolding && hold.heldSec >= 0.05) {
+        this._finalizeActiveHold('released');
+      } else if (!isLastNote && ratio >= maxRatio) {
+        this._finalizeActiveHold('overheld');
+      } else if (isLastNote && ratio >= 1.0) {
+        this._finalizeActiveHold('completed-last');
+      }
+    }
+  }
+
+  _finalizeActiveHold(reason) {
+    const hold = this.activeHold;
+    if (!hold || hold.ended) return;
+    hold.ended = true;
+
+    const rawRatio = hold.heldSec / Math.max(0.08, hold.targetSec);
+    const displayRatio = reason === 'completed-wait' ? Math.max(1.0, rawRatio) : rawRatio;
+    const isShortNote = hold.durationBeats <= 0.5;
+    const minGood = hold.advancesWait ? 0.62 : (isShortNote ? 0.45 : 0.65);
+    const maxGood = isShortNote ? 1.75 : 1.38;
+
+    let grade;
+    let label;
+    let tone;
+    if (reason === 'completed-wait' || reason === 'completed-last' || (displayRatio >= minGood && displayRatio <= maxGood)) {
+      grade = 'good';
+      label = 'Good Hold';
+      tone = 'perfect';
+      this.lengthStats.good++;
+    } else if (displayRatio < minGood) {
+      grade = 'short';
+      label = 'Short';
+      tone = 'warn';
+      this.lengthStats.short++;
+    } else {
+      grade = 'long';
+      label = 'Long';
+      tone = 'good';
+      this.lengthStats.long++;
+    }
+    this.lengthStats.count++;
+
+    const pct = Math.round(displayRatio * 100);
+    this.holdResults[hold.eventIndex] = {
+      ratio: displayRatio,
+      grade,
+      heldSec: hold.heldSec,
+      targetSec: hold.targetSec
+    };
+
+    this.el.statLength.textContent = `Hold: ${label} (${pct}%)`;
+    this.el.statLength.className = `judge-pill ${tone}`;
+    this.el.statLength.style.display = 'inline-block';
+
+    // Show floating callout in Wait Mode (or in Play-Along when short/long or clean hold)
+    if (hold.advancesWait || grade !== 'good') {
+      this._setJudgement(grade === 'good' ? 'Good Hold!' : grade === 'short' ? 'Too Short' : 'Held Long', `${pct}%`, tone);
+    }
+
+    const shouldAdvanceWait = hold.advancesWait;
+    const heldNotes = hold.notes;
+    this.activeHold = null;
+
+    if (shouldAdvanceWait) {
+      // Re-sync mic trigger lock right at advance time so the tail of this note can't trigger a repeated next note
+      if (this.mic.active) {
+        this.mic.notifyNoteTriggered(heldNotes);
+      }
+      this.lastHitTime = performance.now();
+      this._advanceFromEvent();
+    }
+  }
+
+  _advanceFromEvent() {
+    if (!this.currentLesson || this.completed) return;
+    const nextIdx = this._getNextPlayableIndex(this.activeIndex);
+    if (nextIdx >= this.currentLesson.events.length) {
+      this._finishLesson();
+    } else {
+      this.activeIndex = nextIdx;
+      this._updatePromptAndStats();
+    }
+  }
+
   handleNoteInput(midi, source) {
     this.liveMidi = midi;
     if (this.freePlayMode) {
@@ -1311,14 +1568,25 @@ class KeyCraftApp {
     if (!this.currentLesson || this.completed || this.isPlayingDemo) return;
     if (this.practiceMode === 'rhythm' && this.countInBeatsLeft > 0) return;
 
+    // In Wait Mode while holding the current note: if user already presses the NEXT different note, finish hold & continue!
+    if (this.activeHold && this.activeHold.advancesWait && !this.activeHold.ended) {
+      const nextIdx = this._getNextPlayableIndex(this.activeIndex);
+      const nextEv = nextIdx < this.currentLesson.events.length ? this.currentLesson.events[nextIdx] : null;
+      if (nextEv && !nextEv.isRest && nextEv.notes.includes(midi) && !this.activeHold.notes.includes(midi)) {
+        this._finalizeActiveHold('next-note');
+      } else {
+        return;
+      }
+    }
+
     const ev = this.currentLesson.events[this.activeIndex];
     if (!ev || ev.isRest) return;
-    if (this.practiceMode === 'rhythm' && Math.abs(this.currentBeat - ev.beat) > 0.9) return;
+    if (this.practiceMode === 'rhythm' && !this._isInPlayAlongWindow(ev)) return;
 
     const now = performance.now();
     if (ev.notes.length === 1) {
       if (midi === ev.notes[0]) {
-        this._registerHit(ev);
+        this._registerHit(ev, source);
       } else if (source === 'keyboard') {
         this._registerWrong(midi, ev.notes[0]);
       }
@@ -1332,10 +1600,11 @@ class KeyCraftApp {
         );
         if (allSatisfied) {
           this.recentChordHits.clear();
-          this._registerHit(ev);
+          this._registerHit(ev, source);
         } else {
+          const preferFlat = isFlatKey(ev.key || this.currentLesson.key);
           const remaining = ev.notes.filter(n => !this.recentChordHits.has(n) || (now - this.recentChordHits.get(n)) >= chordWindowMs);
-          this._setFeedback(`Good! Now also press ${remaining.map(midiToDisplayName).join(' + ')}`, '');
+          this._setFeedback(`Good! Now also press ${remaining.map(m => midiToDisplayName(m, preferFlat)).join(' + ')}`, '');
         }
       } else if (source === 'keyboard') {
         this._registerWrong(midi, ev.notes[0]);
@@ -1343,24 +1612,51 @@ class KeyCraftApp {
     }
   }
 
-  _registerHit(ev) {
-    this.statuses[this.activeIndex] = 'hit';
+  _isInPlayAlongWindow(ev) {
+    const earlyBound = ev.beat - 0.58;
+    const nextIdx = this._getNextPlayableIndex(this.activeIndex);
+    const nextEv = nextIdx < this.currentLesson.events.length ? this.currentLesson.events[nextIdx] : null;
+    const lateBound = nextEv
+      ? Math.min(ev.beat + Math.max(0.58, ev.duration * 0.85), (ev.beat + nextEv.beat) * 0.5 + 0.28)
+      : ev.beat + 0.85;
+    return this.currentBeat >= earlyBound && this.currentBeat <= lateBound;
+  }
+
+  _registerHit(ev, source = 'mic') {
+    // Finalize any still-running background hold from the previous note
+    if (this.activeHold && !this.activeHold.ended) {
+      this._finalizeActiveHold('next-note');
+    }
+
+    const hitIndex = this.activeIndex;
+    this.statuses[hitIndex] = 'hit';
     this.hitsCount++;
     this.lastHitTime = performance.now();
     this.lastHitMidis = ev.notes.slice();
     this.lastWrongMicKey = null;
     this.recentChordHits.clear();
+
     if (this.mic.active) {
-      // Sync YIN held note & clear attack buffers so 1 strike never double-triggers a repeated note
       this.mic.notifyNoteTriggered(ev.notes);
     }
+
+    if (this.practiceMode === 'rhythm') {
+      this._evaluateTiming(ev);
+    }
+
     ev.notes.forEach(m => this._flashKey(m, 'hit', 300));
-    let nextIdx = this.activeIndex + 1;
-    while (nextIdx < this.currentLesson.events.length && this.currentLesson.events[nextIdx].isRest) nextIdx++;
-    if (nextIdx >= this.currentLesson.events.length) this._finishLesson();
-    else {
-      this.activeIndex = nextIdx;
-      this._updatePromptAndStats();
+
+    if (this.holdCheckOn) {
+      if (this.practiceMode === 'wait') {
+        // Wait Mode + Hold Check: hold this note before advancing
+        this._startHold(ev, hitIndex, source, true);
+      } else {
+        // Play-Along + Hold Check: advance playhead immediately and measure hold in background
+        this._startHold(ev, hitIndex, source, false);
+        this._advanceFromEvent();
+      }
+    } else {
+      this._advanceFromEvent();
     }
   }
 
@@ -1377,6 +1673,9 @@ class KeyCraftApp {
   }
 
   _finishLesson() {
+    if (this.activeHold && !this.activeHold.ended) {
+      this._finalizeActiveHold('completed-last');
+    }
     this.completed = true;
     this.rhythmRunning = false;
     const total = this.currentLesson.events.filter(e => !e.isRest).length;
@@ -1393,9 +1692,19 @@ class KeyCraftApp {
       this._buildSidebar();
     }
 
+    const parts = [`Pitch: ${this.hitsCount}/${total} (${accuracy}%)`];
+    if (this.timingStats.count > 0) {
+      const avgMs = Math.round(this.timingStats.totalAbsMs / this.timingStats.count);
+      parts.push(`Timing: ${this.timingStats.perfect} Perfect · avg ±${avgMs}ms`);
+    }
+    if (this.lengthStats.count > 0) {
+      const lenPct = Math.round((this.lengthStats.good / this.lengthStats.count) * 100);
+      parts.push(`Length: ${lenPct}% good (${this.lengthStats.short} short, ${this.lengthStats.long} long)`);
+    }
+
     this.el.completeStars.textContent = '★'.repeat(stars) + '☆'.repeat(3 - stars);
     this.el.completeTitle.textContent = stars === 3 ? 'Bravo! Mastered!' : 'Song Complete!';
-    this.el.completeSummary.textContent = `${this.hitsCount}/${total} notes hit · ${accuracy}% accuracy`;
+    this.el.completeSummary.textContent = parts.join('  |  ');
     this.el.completeOverlay.classList.add('show');
     this._setFeedback('Song complete! Ready for the next one.', 'good');
     this._updateKeyboardTargets([]);
@@ -1405,13 +1714,19 @@ class KeyCraftApp {
     const dt = Math.min(0.05, (now - this.lastFrameTime) / 1000);
     this.lastFrameTime = now;
     if (this.liveWrongFlash > 0) this.liveWrongFlash = Math.max(0, this.liveWrongFlash - dt * 3.5);
+    if (this.judgement) {
+      this.judgement.alpha -= dt * 1.35;
+      if (this.judgement.alpha <= 0) this.judgement = null;
+    }
 
     const activeSection = this._getActiveSection();
     const effectiveBpm = this._getEffectiveBpm(activeSection);
     this._updateSectionBadges(activeSection, effectiveBpm);
 
+    let micRes = null;
     if (this.mic.active) {
       const res = this.mic.analyze();
+      micRes = res;
       const meterPct = this._rmsToMeterPct(res.rms);
       this.el.micMeterFill.style.width = `${meterPct}%`;
       this.el.micLevelFill.style.width = `${meterPct}%`;
@@ -1443,60 +1758,78 @@ class KeyCraftApp {
           this.handleNoteInput(res.midi, 'mic');
         }
       } else if (this.currentLesson && !this.completed && !this.isPlayingDemo && !(this.practiceMode === 'rhythm' && this.countInBeatsLeft > 0)) {
-        const ev = this.currentLesson.events[this.activeIndex];
-        const inBeatWindow = this.practiceMode !== 'rhythm' || (ev && Math.abs(this.currentBeat - ev.beat) <= 0.9);
+        const holdingInWait = this.activeHold && this.activeHold.advancesWait && !this.activeHold.ended;
 
-        if (ev && !ev.isRest && inBeatWindow) {
-          let hitRegistered = false;
-          const sameAsLast = ev.notes.length === this.lastHitMidis.length
-            && ev.notes.every((m, idx) => m === this.lastHitMidis[idx]);
-          const repeatGapMs = Math.max(230, Math.min(340, (60000 / Math.max(50, effectiveBpm)) * 0.34));
-
-          // 1. Primary YIN onset match (single notes & arpeggiated chords)
-          if (res.isNewOnset && res.midi !== null) {
-            if (ev.notes.includes(res.midi) && !(sameAsLast && (now - this.lastHitTime) < repeatGapMs)) {
+        if (holdingInWait) {
+          // If the player moves smoothly (legato) to the next DIFFERENT note before hold completes, finish hold & catch it
+          if (res.isNewOnset && res.midi !== null && this.activeHold.heldSec >= 0.14 && !this.activeHold.notes.includes(res.midi)) {
+            const nextIdx = this._getNextPlayableIndex(this.activeIndex);
+            const nextEv = nextIdx < this.currentLesson.events.length ? this.currentLesson.events[nextIdx] : null;
+            if (nextEv && !nextEv.isRest && nextEv.notes.includes(res.midi)) {
               this.handleNoteInput(res.midi, 'mic');
-              hitRegistered = true;
             }
           }
+        } else {
+          const ev = this.currentLesson.events[this.activeIndex];
+          const inBeatWindow = this.practiceMode !== 'rhythm' || (ev && this._isInPlayAlongWindow(ev));
 
-          // 2. Hybrid spectral target match (handles legato overlap, sustain bleed, repeated strikes & chords)
-          if (!hitRegistered && res.rms >= res.threshold) {
-            const minGapMs = ev.notes.length >= 2 ? 270 : (sameAsLast ? repeatGapMs : 110);
+          if (ev && !ev.isRest && inBeatWindow) {
+            let hitRegistered = false;
+            const sameAsLast = ev.notes.length === this.lastHitMidis.length
+              && ev.notes.every((m, idx) => m === this.lastHitMidis[idx]);
+            const repeatGapMs = Math.max(200, Math.min(300, (60000 / Math.max(50, effectiveBpm)) * 0.30));
 
-            if ((now - this.lastHitTime) > minGapMs) {
-              if (ev.notes.length >= 2) {
-                if ((now - this.lastChordMicTrigger > 320) && this.mic.checkTargetMatch(ev.notes, { requireFreshAttack: true, isRepeat: sameAsLast })) {
-                  this.lastChordMicTrigger = now;
-                  this._registerHit(ev);
-                  hitRegistered = true;
-                }
-              } else {
-                if (this.mic.checkTargetMatch(ev.notes, { requireFreshAttack: true, isRepeat: sameAsLast })) {
-                  this._registerHit(ev);
-                  hitRegistered = true;
+            // 1. Primary YIN onset match (single notes & arpeggiated chords)
+            if (res.isNewOnset && res.midi !== null) {
+              if (ev.notes.includes(res.midi) && !(sameAsLast && (now - this.lastHitTime) < repeatGapMs)) {
+                this.handleNoteInput(res.midi, 'mic');
+                hitRegistered = true;
+              }
+            }
+
+            // 2. Hybrid spectral target match (handles legato overlap, sustain bleed, repeated strikes & chords)
+            if (!hitRegistered && (res.rms >= res.threshold || res.rmsFast >= res.threshold)) {
+              const minGapMs = ev.notes.length >= 2 ? 250 : (sameAsLast ? repeatGapMs : 100);
+
+              if ((now - this.lastHitTime) > minGapMs) {
+                if (ev.notes.length >= 2) {
+                  if ((now - this.lastChordMicTrigger > 300) && this.mic.checkTargetMatch(ev.notes, { requireFreshAttack: true, isRepeat: sameAsLast })) {
+                    this.lastChordMicTrigger = now;
+                    this._registerHit(ev, 'mic');
+                    hitRegistered = true;
+                  }
+                } else {
+                  if (this.mic.checkTargetMatch(ev.notes, { requireFreshAttack: true, isRepeat: sameAsLast })) {
+                    this._registerHit(ev, 'mic');
+                    hitRegistered = true;
+                  }
                 }
               }
             }
-          }
 
-          // 3. Debounced wrong-note feedback (only after steady pitch + post-hit cooldown + target not ringing)
-          if (!hitRegistered && res.midi !== null && res.stableCount >= 4 && res.confidence >= 0.76) {
-            const isTarget = ev.notes.includes(res.midi);
-            const isPreviousNote = this.lastHitMidis.includes(res.midi) && (now - this.lastHitTime < 550);
-            const pastCooldown = (now - this.lastHitTime) > 280;
-            const targetAbsent = !ev.notes.some(n => this.mic.isNotePresentSpectrally(n));
-            const wrongKey = `${this.activeIndex}:${res.midi}`;
+            // 3. Debounced wrong-note feedback (only after steady pitch + post-hit cooldown + target not ringing)
+            if (!hitRegistered && res.midi !== null && res.stableCount >= 4 && res.confidence >= 0.76) {
+              const isTarget = ev.notes.includes(res.midi);
+              const isPreviousNote = this.lastHitMidis.includes(res.midi) && (now - this.lastHitTime < 550);
+              const pastCooldown = (now - this.lastHitTime) > 280;
+              const targetAbsent = !ev.notes.some(n => this.mic.isNotePresentSpectrally(n));
+              const wrongKey = `${this.activeIndex}:${res.midi}`;
 
-            if (!isTarget && !isPreviousNote && pastCooldown && targetAbsent && this.lastWrongMicKey !== wrongKey) {
-              this.lastWrongMicKey = wrongKey;
-              this._registerWrong(res.midi, ev.notes[0]);
+              if (!isTarget && !isPreviousNote && pastCooldown && targetAbsent && this.lastWrongMicKey !== wrongKey) {
+                this.lastWrongMicKey = wrongKey;
+                this._registerWrong(res.midi, ev.notes[0]);
+              }
             }
           }
         }
       }
     } else if (this.pressedKeys.size === 0 && !this.freePlayMode) {
       this.liveMidi = null;
+    }
+
+    // Update active note duration (Hold) tracker every frame (works for both mic & keyboard)
+    if (this.activeHold && !this.activeHold.ended && !this.completed && !this.freePlayMode && !this.isPlayingDemo) {
+      this._updateActiveHold(now, dt, micRes);
     }
 
     const quartersPerSec = effectiveBpm / 60;
@@ -1564,15 +1897,17 @@ class KeyCraftApp {
           }
 
           const ev = this.currentLesson.events[this.activeIndex];
-          if (ev && !ev.isRest && this.currentBeat > ev.beat + 0.85) {
-            this.statuses[this.activeIndex] = 'missed';
-            this.wrongAttempts++;
-            let nextIdx = this.activeIndex + 1;
-            while (nextIdx < this.currentLesson.events.length && this.currentLesson.events[nextIdx].isRest) nextIdx++;
-            if (nextIdx >= this.currentLesson.events.length) this._finishLesson();
-            else {
-              this.activeIndex = nextIdx;
-              this._updatePromptAndStats();
+          if (ev && !ev.isRest) {
+            const nextIdx = this._getNextPlayableIndex(this.activeIndex);
+            const nextEv = nextIdx < this.currentLesson.events.length ? this.currentLesson.events[nextIdx] : null;
+            const missAfter = nextEv
+              ? Math.min(ev.beat + Math.max(0.58, ev.duration * 0.85), (ev.beat + nextEv.beat) * 0.5 + 0.28)
+              : ev.beat + 0.85;
+            if (this.currentBeat > missAfter) {
+              this.statuses[this.activeIndex] = 'missed';
+              this.wrongAttempts++;
+              this._setJudgement('Miss', '', 'miss');
+              this._advanceFromEvent();
             }
           }
         }
@@ -1610,7 +1945,11 @@ class KeyCraftApp {
       showFingers: this.showFingers,
       liveMidi: this.liveMidi,
       liveWrongFlash: this.liveWrongFlash,
-      freePlayMode: this.freePlayMode
+      freePlayMode: this.freePlayMode,
+      holdCheckOn: this.holdCheckOn,
+      activeHold: this.activeHold,
+      holdResults: this.holdResults,
+      judgement: this.judgement
     });
 
     requestAnimationFrame((t) => this._loop(t));
