@@ -1097,6 +1097,7 @@ class KeyCraftApp {
     for (let i = 0; i < clamped; i++) {
       const dot = document.createElement('span');
       dot.className = 'metro-dot' + (i === 0 ? ' downbeat' : '');
+      dot.textContent = String(i + 1);
       this.el.metroBeatDots.appendChild(dot);
     }
   }
@@ -1542,14 +1543,74 @@ class KeyCraftApp {
     }
   }
 
+  _findRestAtBeat(beat) {
+    if (!this.currentLesson) return null;
+    const events = this.currentLesson.events;
+    for (let i = 0; i < events.length; i++) {
+      const ev = events[i];
+      if (ev.isRest && beat >= ev.beat && beat < ev.beat + ev.duration) {
+        return { index: i, ev };
+      }
+    }
+    return null;
+  }
+
+  _updateRestsProgress(checkOverhold = false) {
+    if (!this.currentLesson) return;
+    const events = this.currentLesson.events;
+    for (let i = 0; i < events.length; i++) {
+      const ev = events[i];
+      if (!ev.isRest) continue;
+      if (this.currentBeat >= ev.beat && this.currentBeat < ev.beat + ev.duration) {
+        if (this.statuses[i] !== 'missed') {
+          this.statuses[i] = 'active';
+        }
+        // If a previous note is still being held well into this rest, finalize it as too long
+        if (checkOverhold && this.activeHold && !this.activeHold.ended && !this.activeHold.advancesWait) {
+          const restGrace = Math.min(0.42, ev.duration * 0.6);
+          if (this.currentBeat >= ev.beat + restGrace) {
+            this._finalizeActiveHold('overheld');
+          }
+        }
+      } else if (this.currentBeat >= ev.beat + ev.duration) {
+        if (this.statuses[i] === 'pending' || this.statuses[i] === 'active') {
+          this.statuses[i] = 'hit';
+        }
+      }
+    }
+  }
+
+  _flagRestViolation(restEntry, midi) {
+    if (!restEntry) return;
+    const { index } = restEntry;
+    if (this.statuses[index] === 'missed') return;
+    this.statuses[index] = 'missed';
+    this.liveWrongFlash = 0.85;
+    if (midi != null) this._flashKey(midi, 'wrong', 260);
+    this._setJudgement('Rest!', 'Keep quiet', 'warn');
+  }
+
   _advanceFromEvent() {
     if (!this.currentLesson || this.completed) return;
-    const nextIdx = this._getNextPlayableIndex(this.activeIndex);
+    const prevIdx = this.activeIndex;
+    const nextIdx = this._getNextPlayableIndex(prevIdx);
+    const crossedRest = this.currentLesson.events.slice(prevIdx + 1, nextIdx).some(e => e.isRest);
+    if (this.practiceMode === 'wait') {
+      for (let i = prevIdx + 1; i < nextIdx; i++) {
+        if (this.currentLesson.events[i]?.isRest && this.statuses[i] === 'pending') {
+          this.statuses[i] = 'hit';
+        }
+      }
+    }
     if (nextIdx >= this.currentLesson.events.length) {
       this._finishLesson();
     } else {
       this.activeIndex = nextIdx;
       this._updatePromptAndStats();
+      if (this.practiceMode === 'wait' && crossedRest && !this.isPlayingDemo) {
+        const curText = this.el.feedbackMsg.textContent;
+        this._setFeedback(`Rest (lift hands), then ${curText}`, '');
+      }
     }
   }
 
@@ -1581,7 +1642,18 @@ class KeyCraftApp {
 
     const ev = this.currentLesson.events[this.activeIndex];
     if (!ev || ev.isRest) return;
-    if (this.practiceMode === 'rhythm' && !this._isInPlayAlongWindow(ev)) return;
+    if (this.practiceMode === 'rhythm' && !this._isInPlayAlongWindow(ev)) {
+      // Check if user played during the middle of a rest interval
+      const restEntry = this._findRestAtBeat(this.currentBeat);
+      if (restEntry) {
+        const { ev: rEv } = restEntry;
+        const margin = Math.min(0.16, rEv.duration * 0.25);
+        if (this.currentBeat >= rEv.beat + margin && this.currentBeat <= rEv.beat + rEv.duration - margin) {
+          this._flagRestViolation(restEntry, midi);
+        }
+      }
+      return;
+    }
 
     const now = performance.now();
     if (ev.notes.length === 1) {
@@ -1820,6 +1892,16 @@ class KeyCraftApp {
                 this._registerWrong(res.midi, ev.notes[0]);
               }
             }
+          } else if (this.practiceMode === 'rhythm' && res.isNewOnset && res.midi !== null && (now - this.lastHitTime) > 260) {
+            // Fresh mic strike during a rest interval outside the next note's window
+            const restEntry = this._findRestAtBeat(this.currentBeat);
+            if (restEntry) {
+              const { ev: rEv } = restEntry;
+              const margin = Math.min(0.18, rEv.duration * 0.25);
+              if (this.currentBeat >= rEv.beat + margin && this.currentBeat <= rEv.beat + rEv.duration - margin) {
+                this._flagRestViolation(restEntry, res.midi);
+              }
+            }
           }
         }
       }
@@ -1840,6 +1922,7 @@ class KeyCraftApp {
     if (this.currentLesson) {
       if (this.isPlayingDemo) {
         this.currentBeat += dt * quartersPerSec;
+        this._updateRestsProgress(false);
         const events = this.currentLesson.events;
         for (let i = 0; i < events.length; i++) {
           const ev = events[i];
@@ -1863,6 +1946,7 @@ class KeyCraftApp {
         } else if (this.rhythmRunning) {
           metroDrivenByRhythm = true;
           this.currentBeat += dt * quartersPerSec;
+          this._updateRestsProgress(true);
 
           if (this.currentBeat < 0) {
             const ciBeatUnit = getBeatUnitQuarters(this.currentLesson.timeSig);

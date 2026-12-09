@@ -227,13 +227,21 @@ export class StaffRenderer {
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Draw notes (and duration / hold bars when Hold Check is on)
+      // Draw notes & rests (and duration / hold bars when Hold Check is on)
       for (let i = 0; i < events.length; i++) {
         const ev = events[i];
-        if (ev.isRest) continue;
         const x = playheadX + (ev.beat - currentBeat) * this.pixelsPerBeat;
         const barW = Math.max(12, ev.duration * this.pixelsPerBeat * 0.84);
         if (x + barW < clipLeft - 45 || x > rightMargin + 45) continue;
+
+        if (ev.isRest) {
+          const restStatus = statuses[i] || 'pending';
+          const restBounds = clef === 'bass'
+            ? { top: bassTopY, bottom: bassTopY + staffHeight, mid: bassTopY + lineGap * 2 }
+            : { top: trebleTopY, bottom: trebleTopY + staffHeight, mid: trebleTopY + lineGap * 2 };
+          this._drawRest(ctx, x, barW, restBounds, ev.duration, lineGap, restStatus, showNoteNames);
+          continue;
+        }
 
         const status = statuses[i] || (i === activeIndex ? 'active' : 'pending');
         const color = status === 'active' ? '#D97706' : status === 'hit' ? '#16A34A' : status === 'missed' ? '#DC2626' : '#1C1917';
@@ -649,6 +657,92 @@ export class StaffRenderer {
         ctx.fillStyle = isActive ? '#D97706' : '#78716C';
         ctx.fillText(fingerLabel, x, fy);
       }
+    }
+    ctx.restore();
+  }
+
+  _drawRest(ctx, x, barW, bounds, duration, gap, status, showLabel) {
+    const color = status === 'active'
+      ? '#D97706'
+      : status === 'hit'
+        ? '#16A34A'
+        : status === 'missed'
+          ? '#DC2626'
+          : '#78716C';
+
+    const bgColor = status === 'active'
+      ? 'rgba(217, 119, 6, 0.14)'
+      : status === 'hit'
+        ? 'rgba(22, 163, 74, 0.10)'
+        : status === 'missed'
+          ? 'rgba(220, 38, 38, 0.12)'
+          : 'rgba(120, 113, 108, 0.07)';
+
+    ctx.save();
+    // Soft dashed rest-zone band showing exact duration of silence
+    const bandX = x - gap * 0.55;
+    const bandW = Math.max(gap * 1.4, barW + gap * 0.2);
+    ctx.fillStyle = bgColor;
+    ctx.beginPath();
+    if (typeof ctx.roundRect === 'function') {
+      ctx.roundRect(bandX, bounds.top - 2, bandW, (bounds.bottom - bounds.top) + 4, 6);
+    } else {
+      ctx.rect(bandX, bounds.top - 2, bandW, (bounds.bottom - bounds.top) + 4);
+    }
+    ctx.fill();
+
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    const midY = bounds.mid;
+    const isDotted = Math.abs(duration - 1.5) < 0.05 || Math.abs(duration - 3) < 0.05 || Math.abs(duration - 0.75) < 0.05;
+
+    if (duration >= 3.5) {
+      // Whole rest: solid block hanging below the 2nd line from top
+      ctx.fillRect(x - gap * 0.55, bounds.top + gap, gap * 1.1, gap * 0.48);
+    } else if (duration >= 1.75) {
+      // Half rest: solid block sitting on top of the middle line
+      ctx.fillRect(x - gap * 0.55, midY - gap * 0.48, gap * 1.1, gap * 0.48);
+    } else if (duration >= 0.75) {
+      // Quarter rest: crisp musical lightning/zigzag shape
+      ctx.lineWidth = Math.max(2.1, gap * 0.20);
+      ctx.beginPath();
+      ctx.moveTo(x - gap * 0.25, midY - gap * 1.15);
+      ctx.lineTo(x + gap * 0.28, midY - gap * 0.42);
+      ctx.lineTo(x - gap * 0.25, midY + gap * 0.18);
+      ctx.lineTo(x + gap * 0.26, midY + gap * 0.78);
+      ctx.quadraticCurveTo(x - gap * 0.18, midY + gap * 0.86, x - gap * 0.08, midY + gap * 1.28);
+      ctx.stroke();
+    } else {
+      // Eighth rest: slanted stem + curved flag + head dot
+      ctx.lineWidth = Math.max(1.8, gap * 0.17);
+      ctx.beginPath();
+      ctx.moveTo(x + gap * 0.28, midY - gap * 0.58);
+      ctx.lineTo(x - gap * 0.16, midY + gap * 0.92);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(x - gap * 0.16, midY - gap * 0.44, gap * 0.22, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(x - gap * 0.04, midY - gap * 0.32);
+      ctx.quadraticCurveTo(x + gap * 0.18, midY - gap * 0.28, x + gap * 0.28, midY - gap * 0.58);
+      ctx.stroke();
+    }
+
+    if (isDotted) {
+      ctx.beginPath();
+      ctx.arc(x + gap * 0.78, midY - gap * 0.35, gap * 0.16, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    if (showLabel) {
+      ctx.font = '700 10px -apple-system, BlinkMacSystemFont, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = color;
+      ctx.fillText('Rest', x, bounds.bottom + gap * 1.55);
     }
     ctx.restore();
   }
