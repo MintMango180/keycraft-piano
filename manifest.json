@@ -1,0 +1,10 @@
+{
+  "name": "KeyCraft — Acoustic Piano Tutor",
+  "short_name": "KeyCraft",
+  "description": "Free, open interactive piano learning web app with real-time microphone pitch detection and scrolling sheet music.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#FAF8F3",
+  "theme_color": "#1C1917"
+}

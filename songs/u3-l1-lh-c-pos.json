@@ -1,0 +1,93 @@
+{
+  "title": "Left Hand C Position (C3–G3)",
+  "artist": "KeyCraft Lesson 3.1",
+  "difficulty": "beginner",
+  "subtitle": "Place your left pinky (5) on C3 and thumb (1) on G3",
+  "tip": "Left-hand finger numbers mirror the right hand: pinky (5) is on C3 and thumb (1) is on G3.",
+  "clef": "bass",
+  "timeSig": [
+    4,
+    4
+  ],
+  "bpm": 76,
+  "notes": [
+    [
+      "C3",
+      2,
+      5,
+      "lh"
+    ],
+    [
+      "G3",
+      2,
+      1,
+      "lh"
+    ],
+    [
+      "C3",
+      1,
+      5,
+      "lh"
+    ],
+    [
+      "D3",
+      1,
+      4,
+      "lh"
+    ],
+    [
+      "E3",
+      1,
+      3,
+      "lh"
+    ],
+    [
+      "F3",
+      1,
+      2,
+      "lh"
+    ],
+    [
+      "G3",
+      2,
+      1,
+      "lh"
+    ],
+    [
+      "G3",
+      2,
+      1,
+      "lh"
+    ],
+    [
+      "G3",
+      1,
+      1,
+      "lh"
+    ],
+    [
+      "F3",
+      1,
+      2,
+      "lh"
+    ],
+    [
+      "E3",
+      1,
+      3,
+      "lh"
+    ],
+    [
+      "D3",
+      1,
+      4,
+      "lh"
+    ],
+    [
+      "C3",
+      4,
+      5,
+      "lh"
+    ]
+  ]
+}

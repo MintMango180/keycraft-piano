@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="description" content="KeyCraft — Free interactive acoustic piano tutor with real-time microphone pitch detection, scrolling sheet music, and AI-friendly JSON song files." />
+  <title>KeyCraft — Acoustic Piano Tutor</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="btn-sidebar" class="icon-btn" title="Toggle Lessons">☰ Lessons</button>
+        <div class="brand">
+          <div class="brand-mark">♪</div>
+          <span>KeyCraft</span>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <button id="btn-add-song" class="icon-btn" title="Import or paste an AI-generated JSON song">+ Add Song</button>
+        <button id="btn-freeplay" class="icon-btn" title="Free Play & Piano Tuner">Tuner</button>
+        <button id="btn-mic" class="icon-btn primary" title="Listen to your acoustic piano via microphone">
+          <span class="mic-dot"></span>
+          <span id="mic-label">Enable Mic</span>
+          <span class="mic-meter-bar"><span id="mic-meter-fill" class="mic-meter-fill"></span></span>
+        </button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <!-- Curriculum & My Songs Sidebar -->
+      <aside id="sidebar" class="sidebar">
+        <div class="sidebar-header">
+          <span class="sidebar-title">Song Library</span>
+          <span id="overall-progress" class="progress-pill">0 / 10</span>
+        </div>
+        <div id="lesson-list" class="lesson-list"></div>
+      </aside>
+
+      <!-- Main Practice Stage -->
+      <main class="stage">
+        <section class="lesson-bar">
+          <div class="lesson-heading">
+            <h1 id="lesson-title">Loading songs...</h1>
+            <p id="lesson-subtitle">Preparing your piano studio</p>
+          </div>
+
+          <div class="controls-row" id="lesson-controls">
+            <div class="segmented" role="group" aria-label="Practice Mode">
+              <button id="mode-wait" class="active" title="Waits for you to hit the right key">Wait Mode</button>
+              <button id="mode-rhythm" title="Scrolls in time with a steady beat">Play-Along</button>
+            </div>
+
+            <button id="btn-demo" class="icon-btn" title="Hear how this song sounds">▶ Listen</button>
+            <button id="btn-restart" class="icon-btn" title="Restart song">↺ Restart</button>
+
+            <label class="slider-group" title="Tempo in beats per minute">
+              <span>BPM</span>
+              <input id="bpm-slider" type="range" min="45" max="140" value="72" />
+              <span id="bpm-val">72</span>
+            </label>
+
+            <button id="btn-names" class="icon-btn active" title="Show note letter names">A B C</button>
+            <button id="btn-fingers" class="icon-btn active" title="Show finger numbers">1–5</button>
+            <button id="btn-metro" class="icon-btn" title="Metronome click">Metronome</button>
+          </div>
+        </section>
+
+        <!-- Free Play Tuner Panel -->
+        <section id="tuner-panel" class="tuner-panel">
+          <div class="tuner-note">
+            <span id="tuner-note-name" class="tuner-note-name">—</span>
+            <span id="tuner-freq" class="tuner-freq">Play any key on your piano</span>
+          </div>
+          <div class="tuner-meter">
+            <div class="tuner-scale"><span>Flat (-50¢)</span><span>In Tune</span><span>Sharp (+50¢)</span></div>
+            <div class="tuner-track">
+              <div class="tuner-center"></div>
+              <div id="tuner-needle" class="tuner-needle"></div>
+            </div>
+          </div>
+          <label class="slider-group" title="Adjust microphone sensitivity for your room">
+            <span>Mic Sens</span>
+            <input id="sens-slider" type="range" min="0" max="100" value="62" />
+          </label>
+        </section>
+
+        <!-- Live Feedback Strip -->
+        <section id="feedback-strip" class="feedback-strip">
+          <div id="feedback-msg" class="feedback-msg">Ready to play</div>
+          <div class="feedback-stats">
+            <span id="stat-progress">0 / 0 notes</span>
+            <span id="stat-accuracy">Accuracy: 100%</span>
+          </div>
+        </section>
+
+        <!-- Scrolling Sheet Music -->
+        <section class="staff-card">
+          <div class="staff-canvas-wrap">
+            <canvas id="staff-canvas"></canvas>
+            <div id="countin-overlay" class="countin-overlay">4</div>
+            <div id="complete-overlay" class="complete-overlay">
+              <div class="complete-card">
+                <div id="complete-stars" class="complete-stars">★★★</div>
+                <h2 id="complete-title">Song Complete!</h2>
+                <p id="complete-summary">Great job! 100% accuracy.</p>
+                <div class="complete-actions">
+                  <button id="btn-replay" class="icon-btn">↺ Replay</button>
+                  <button id="btn-next-lesson" class="icon-btn primary">Next Song →</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Interactive 2-Octave Visual Keyboard (C3 - C5) -->
+        <section class="keyboard-card">
+          <div class="keyboard-header">
+            <span id="lesson-tip">Tip: Tap keys or enable the microphone to play on your acoustic piano.</span>
+            <span style="opacity:0.75;">C3 – C5</span>
+          </div>
+          <div id="piano-keys" class="piano-keys"></div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Add Song / AI Prompt Modal -->
+  <div id="song-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="modal-title">Add a Song (JSON / AI Generated)</h2>
+        <button id="btn-close-modal" class="icon-btn">✕</button>
+      </div>
+
+      <div class="modal-section">
+        <div class="modal-section-title">1. Generate any song with Gemini Pro / AI Mode</div>
+        <p class="modal-desc">
+          Tap <strong>Copy AI Prompt</strong>, paste it into Gemini, replace <code>[SONG NAME]</code> with any song you want to learn, and paste the JSON response below.
+        </p>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button id="btn-copy-prompt" class="icon-btn primary">📋 Copy AI Song Prompt</button>
+          <span id="copy-status" style="font-size:12px; color:var(--success); align-self:center; font-weight:600;"></span>
+        </div>
+      </div>
+
+      <div class="modal-section">
+        <div class="modal-section-title">2. Paste JSON or Upload a .json File</div>
+        <textarea id="json-paste" class="json-input" placeholder='Paste JSON here (even with ```json fences from Gemini)...'></textarea>
+        <div id="modal-error" class="modal-error"></div>
+        <div class="modal-actions">
+          <label class="icon-btn" style="cursor:pointer;">
+            📂 Upload .json File
+            <input id="file-upload" type="file" accept=".json,application/json" style="display:none;" />
+          </label>
+          <button id="btn-save-song" class="icon-btn primary">Save &amp; Play Song →</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

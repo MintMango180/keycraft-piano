@@ -1,0 +1,82 @@
+{
+  "units": [
+    {
+      "id": "unit-1",
+      "number": 1,
+      "title": "First Notes (Right Hand)",
+      "lessons": [
+        {
+          "id": "u1-l1",
+          "code": "1.1",
+          "file": "songs/u1-l1-middle-c.json"
+        },
+        {
+          "id": "u1-l2",
+          "code": "1.2",
+          "file": "songs/u1-l2-cde.json"
+        },
+        {
+          "id": "u1-l3",
+          "code": "1.3",
+          "file": "songs/u1-l3-hot-cross-buns.json"
+        }
+      ]
+    },
+    {
+      "id": "unit-2",
+      "number": 2,
+      "title": "5-Finger Position (C–G)",
+      "lessons": [
+        {
+          "id": "u2-l1",
+          "code": "2.1",
+          "file": "songs/u2-l1-fg.json"
+        },
+        {
+          "id": "u2-l2",
+          "code": "2.2",
+          "file": "songs/u2-l2-ode-to-joy.json"
+        },
+        {
+          "id": "u2-l3",
+          "code": "2.3",
+          "file": "songs/u2-l3-jingle-bells.json"
+        }
+      ]
+    },
+    {
+      "id": "unit-3",
+      "number": 3,
+      "title": "Left Hand & Bass Clef",
+      "lessons": [
+        {
+          "id": "u3-l1",
+          "code": "3.1",
+          "file": "songs/u3-l1-lh-c-pos.json"
+        },
+        {
+          "id": "u3-l2",
+          "code": "3.2",
+          "file": "songs/u3-l2-walking-bass.json"
+        }
+      ]
+    },
+    {
+      "id": "unit-4",
+      "number": 4,
+      "title": "Chords & Two Hands",
+      "lessons": [
+        {
+          "id": "u4-l1",
+          "code": "4.1",
+          "file": "songs/u4-l1-first-chords.json"
+        },
+        {
+          "id": "u4-l2",
+          "code": "4.2",
+          "file": "songs/u4-l2-twinkle-two-hands.json"
+        }
+      ]
+    }
+  ]
+}
