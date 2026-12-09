@@ -3,10 +3,10 @@
 A lightweight, zero-dependency web app for learning acoustic piano on **iPad Safari**, **Android Chrome**, or desktop — no subscriptions or paywalls.
 
 ## Features
-- **Real-time Acoustic Microphone Listening**: Uses Web Audio API with YIN fundamental pitch detection (for single notes & repeated keys) and FFT spectral matching (for chords & two-hand harmony).
+- **Real-time Acoustic Microphone Listening**: Tuned for iPad Safari & acoustic pianos with band-pass filtering, low-latency YIN + FFT octave verification, spectral flux onset detection, hybrid legato/chord matching, live Mic Bar with threshold indicator, and 1-tap room noise calibration.
 - **Scrolling Sheet Music**: High-DPI Treble, Bass, and Grand Staff with live note highlighting, directional coaching, optional note names (`A B C`), and finger numbers (`1–5`).
 - **Wait Mode & Play-Along Mode**: Pause-until-correct practice mode or steady-tempo play-along with 4-beat count-in, BPM slider, and metronome.
-- **Separate JSON Song Files + AI Song Import**: Built-in 4-unit beginner curriculum in `songs/*.json`, plus **+ Add Song** to copy an AI prompt for Gemini Pro / Google AI Mode and paste or upload new `.json` songs right from your tablet.
+- **Song Groups + AI Song Import**: Includes a single default **Feature Test Song** (`songs/feature-test.json`) plus collapsible song groups (create, rename, delete, move songs between groups, or import AI-generated `.json` songs right into a group).
 - **Free Play & Piano Tuner**: Live note display on the Grand Staff, frequency readout, cents-off tuning needle, and Mic Sensitivity slider.
 
 ## Deploying to GitHub Pages (for Tablet Microphone Access)

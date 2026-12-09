@@ -10,11 +10,31 @@ import { StaffRenderer } from './staff.js';
 
 const PROGRESS_KEY = 'keycraft_progress_v1';
 const CUSTOM_SONGS_KEY = 'keycraft_custom_songs_v1';
+const GROUPS_KEY = 'keycraft_groups_v1';
+const SONG_GROUP_MAP_KEY = 'keycraft_song_groups_v1';
+const MIC_SENS_KEY = 'keycraft_mic_sens_v1';
 
 const KEY_TO_MIDI = {
   z: 48, x: 50, c: 52, v: 53, b: 55, n: 57, m: 59,
   a: 60, w: 61, s: 62, e: 63, d: 64, f: 65, t: 66, g: 67, y: 68, h: 69, u: 70, j: 71, k: 72
 };
+
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function slugifyId(name) {
+  const base = String(name || 'group')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '') || 'group';
+  return `grp-${base}-${Date.now().toString(36).slice(-4)}`;
+}
 
 class KeyCraftApp {
   constructor() {
@@ -22,16 +42,23 @@ class KeyCraftApp {
     this.mic = new MicListener();
     this.staff = new StaffRenderer(document.getElementById('staff-canvas'));
 
-    this.units = [];
     this.builtInSongs = [];
+    this.groups = this._loadGroups();
+    this.songGroupMap = this._loadSongGroupMap();
     this.customSongs = this._loadCustomSongs();
     this.progress = this._loadProgress();
     this.currentLesson = null;
 
+    // Modal state
+    this.groupModalMode = 'create'; // 'create' | 'rename'
+    this.renamingGroupId = null;
+    this.movingSongId = null;
+    this.addSongGroupTouched = false;
+
     // Modes & settings
     this.freePlayMode = false;
     this.practiceMode = 'wait';
-    this.bpm = 80;
+    this.bpm = 76;
     this.showNoteNames = true;
     this.showFingers = true;
     this.metronomeOn = false;
@@ -57,15 +84,25 @@ class KeyCraftApp {
     this.recentChordHits = new Map();
     this.keyFlashTimers = new Map();
     this.lastChordMicTrigger = 0;
+    this.lastHitTime = 0;
+    this.lastHitMidis = [];
+    this.lastWrongMicKey = null;
 
     this.el = {
       sidebar: document.getElementById('sidebar'),
       btnSidebar: document.getElementById('btn-sidebar'),
+      btnNewGroup: document.getElementById('btn-new-group'),
       btnAddSong: document.getElementById('btn-add-song'),
       btnFreeplay: document.getElementById('btn-freeplay'),
       btnMic: document.getElementById('btn-mic'),
       micLabel: document.getElementById('mic-label'),
       micMeterFill: document.getElementById('mic-meter-fill'),
+      micBar: document.getElementById('mic-bar'),
+      micHeardNote: document.getElementById('mic-heard-note'),
+      micLevelFill: document.getElementById('mic-level-fill'),
+      micThresholdMark: document.getElementById('mic-threshold-mark'),
+      micSensSlider: document.getElementById('mic-sens-slider'),
+      btnCalibrate: document.getElementById('btn-calibrate'),
       lessonList: document.getElementById('lesson-list'),
       overallProgress: document.getElementById('overall-progress'),
       lessonTitle: document.getElementById('lesson-title'),
@@ -98,19 +135,37 @@ class KeyCraftApp {
       btnNextLesson: document.getElementById('btn-next-lesson'),
       lessonTip: document.getElementById('lesson-tip'),
       pianoKeys: document.getElementById('piano-keys'),
-      // Modal elements
+      // Add Song modal
       songModal: document.getElementById('song-modal'),
       btnCloseModal: document.getElementById('btn-close-modal'),
       btnCopyPrompt: document.getElementById('btn-copy-prompt'),
       copyStatus: document.getElementById('copy-status'),
+      songGroupSelect: document.getElementById('song-group-select'),
+      songNewGroupInput: document.getElementById('song-new-group-input'),
       jsonPaste: document.getElementById('json-paste'),
       fileUpload: document.getElementById('file-upload'),
       modalError: document.getElementById('modal-error'),
-      btnSaveSong: document.getElementById('btn-save-song')
+      btnSaveSong: document.getElementById('btn-save-song'),
+      // Create/Rename Group modal
+      groupModal: document.getElementById('group-modal'),
+      groupModalTitle: document.getElementById('group-modal-title'),
+      btnCloseGroupModal: document.getElementById('btn-close-group-modal'),
+      groupNameInput: document.getElementById('group-name-input'),
+      groupModalError: document.getElementById('group-modal-error'),
+      btnCancelGroup: document.getElementById('btn-cancel-group'),
+      btnConfirmGroup: document.getElementById('btn-confirm-group'),
+      // Move Song modal
+      moveModal: document.getElementById('move-modal'),
+      btnCloseMoveModal: document.getElementById('btn-close-move-modal'),
+      moveSongLabel: document.getElementById('move-song-label'),
+      moveGroupOptions: document.getElementById('move-group-options'),
+      moveNewGroupInput: document.getElementById('move-new-group-input'),
+      btnMoveNewGroup: document.getElementById('btn-move-new-group')
     };
 
     this._buildKeyboard(48, 72);
     this._bindEvents();
+    this._initMicSensitivity();
     if (window.innerWidth <= 860) {
       this.el.sidebar.classList.add('collapsed');
     }
@@ -119,44 +174,91 @@ class KeyCraftApp {
     this._loop(performance.now());
   }
 
+  _initMicSensitivity() {
+    let saved = 68;
+    try {
+      const raw = localStorage.getItem(MIC_SENS_KEY);
+      if (raw !== null) {
+        const parsed = parseInt(raw, 10);
+        if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 100) saved = parsed;
+      }
+    } catch {}
+    this._setMicSensitivityUI(saved, false);
+  }
+
+  _setMicSensitivityUI(val0to100, persist = true) {
+    const clamped = Math.max(0, Math.min(100, Math.round(val0to100)));
+    this.el.micSensSlider.value = String(clamped);
+    this.el.sensSlider.value = String(clamped);
+    this.mic.setSensitivity(clamped / 100, persist);
+    this._updateThresholdMarker();
+    if (persist) {
+      try { localStorage.setItem(MIC_SENS_KEY, String(clamped)); } catch {}
+    }
+  }
+
+  _rmsToMeterPct(rms) {
+    // Square-root scale makes both soft piano notes (0.005) and loud chords (0.12) clearly visible
+    return Math.min(100, Math.max(0, Math.round(Math.sqrt(Math.max(0, rms) / 0.12) * 100)));
+  }
+
+  _updateThresholdMarker() {
+    const pct = this._rmsToMeterPct(this.mic.getEffectiveThreshold());
+    this.el.micThresholdMark.style.left = `${Math.min(96, Math.max(2, pct))}%`;
+  }
+
   async _initLibrary() {
     try {
       const res = await fetch('./songs/index.json');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const manifest = await res.json();
 
-      const loadedUnits = [];
-      for (const unit of manifest.units || []) {
-        const lessons = [];
-        for (const item of unit.lessons || []) {
+      // Support both new "groups" schema and legacy "units" schema
+      const rawGroups = Array.isArray(manifest.groups)
+        ? manifest.groups
+        : (manifest.units || []).map(u => ({ id: u.id, title: u.title, songs: u.lessons || [] }));
+
+      for (const grp of rawGroups) {
+        const grpName = (grp.title || grp.name || 'Starter').trim();
+        const grpObj = this._ensureGroupByIdOrName(grp.id, grpName);
+        for (const item of grp.songs || []) {
           try {
             const sRes = await fetch(`./${item.file}`);
             if (!sRes.ok) continue;
             const raw = await sRes.json();
-            const parsed = parseSongJson(raw, { id: item.id, code: item.code, isCustom: false });
-            lessons.push(parsed);
+            const parsed = parseSongJson(raw, {
+              id: item.id,
+              code: item.code,
+              group: raw.group || grpName,
+              isCustom: false
+            });
             this.builtInSongs.push(parsed);
+            if (!this.songGroupMap[parsed.id]) {
+              this.songGroupMap[parsed.id] = grpObj.id;
+            }
           } catch (err) {
             console.warn(`Failed to load ${item.file}:`, err);
           }
         }
-        loadedUnits.push({ ...unit, lessons });
       }
-      this.units = loadedUnits;
     } catch (err) {
       console.error('Could not load songs/index.json:', err);
       this._setFeedback('Could not load built-in songs (open via HTTPS/local server, or use "+ Add Song").', 'warn');
     }
+
+    // Ensure at least one group exists and every song belongs to a valid group
+    if (this.groups.length === 0) {
+      this.groups.push({ id: 'starter', name: 'Starter', collapsed: false });
+    }
+    this._reconcileSongGroups();
+    this._saveGroups();
+    this._saveSongGroupMap();
 
     this._buildSidebar();
     const first = this.getAllSongs()[0];
     if (first) {
       this.loadLesson(first.id);
     }
-  }
-
-  getAllSongs() {
-    return [...this.builtInSongs, ...this.customSongs];
   }
 
   _loadProgress() {
@@ -166,10 +268,43 @@ class KeyCraftApp {
     try { localStorage.setItem(PROGRESS_KEY, JSON.stringify(this.progress)); } catch {}
   }
 
+  _loadGroups() {
+    try {
+      const arr = JSON.parse(localStorage.getItem(GROUPS_KEY) || '[]');
+      if (!Array.isArray(arr)) return [];
+      return arr
+        .filter(g => g && g.id && g.name)
+        .map(g => ({ id: String(g.id), name: String(g.name), collapsed: Boolean(g.collapsed) }));
+    } catch {
+      return [];
+    }
+  }
+  _saveGroups() {
+    try { localStorage.setItem(GROUPS_KEY, JSON.stringify(this.groups)); } catch {}
+  }
+
+  _loadSongGroupMap() {
+    try {
+      const obj = JSON.parse(localStorage.getItem(SONG_GROUP_MAP_KEY) || '{}');
+      return obj && typeof obj === 'object' ? obj : {};
+    } catch {
+      return {};
+    }
+  }
+  _saveSongGroupMap() {
+    try { localStorage.setItem(SONG_GROUP_MAP_KEY, JSON.stringify(this.songGroupMap)); } catch {}
+  }
+
   _loadCustomSongs() {
     try {
       const arr = JSON.parse(localStorage.getItem(CUSTOM_SONGS_KEY) || '[]');
-      return arr.map(entry => parseSongJson(entry.rawJson, { id: entry.id, code: '★', isCustom: true }));
+      return arr.map(entry => {
+        const parsed = parseSongJson(entry.rawJson, { id: entry.id, code: '★', isCustom: true });
+        if (entry.groupId && !this.songGroupMap[parsed.id]) {
+          this.songGroupMap[parsed.id] = entry.groupId;
+        }
+        return parsed;
+      });
     } catch {
       return [];
     }
@@ -177,68 +312,164 @@ class KeyCraftApp {
 
   _saveCustomSongs() {
     try {
-      const serialized = this.customSongs.map(s => ({ id: s.id, rawJson: s.rawJson }));
+      const serialized = this.customSongs.map(s => ({
+        id: s.id,
+        groupId: this.songGroupMap[s.id] || null,
+        rawJson: s.rawJson
+      }));
       localStorage.setItem(CUSTOM_SONGS_KEY, JSON.stringify(serialized));
     } catch {}
   }
 
-  _buildSidebar() {
-    this.el.lessonList.innerHTML = '';
-    const allSongs = this.getAllSongs();
-    let doneCount = 0;
-
-    // 1. Custom "My Songs" section (if any, or quick-add hint)
-    const myBlock = document.createElement('div');
-    myBlock.className = 'unit-block';
-    myBlock.innerHTML = `
-      <div class="unit-header">
-        <div>
-          <div class="unit-kicker">Custom Library</div>
-          <div class="unit-title">My Songs (${this.customSongs.length})</div>
-        </div>
-        <button class="mini-action" id="sidebar-add-btn" title="Add JSON song" style="width:auto; padding:0 8px; font-weight:700; color:var(--accent-hover);">+ Add</button>
-      </div>
-    `;
-    myBlock.querySelector('#sidebar-add-btn').addEventListener('click', () => this.openAddSongModal());
-
-    if (this.customSongs.length === 0) {
-      const emptyNote = document.createElement('div');
-      emptyNote.style.cssText = 'font-size:12px; color:var(--ink-faint); padding:4px 8px;';
-      emptyNote.textContent = 'Paste or upload AI-generated JSON songs here.';
-      myBlock.appendChild(emptyNote);
-    } else {
-      for (const song of this.customSongs) {
-        const stars = this.progress[song.id]?.stars || 0;
-        if (stars > 0) doneCount++;
-        myBlock.appendChild(this._renderLessonRow(song, stars, true));
-      }
-    }
-    this.el.lessonList.appendChild(myBlock);
-
-    // 2. Built-in Units from songs/index.json
-    for (const unit of this.units) {
-      const unitEl = document.createElement('div');
-      unitEl.className = 'unit-block';
-      unitEl.innerHTML = `
-        <div class="unit-header">
-          <div>
-            <div class="unit-kicker">Unit ${unit.number}</div>
-            <div class="unit-title">${unit.title}</div>
-          </div>
-        </div>
-      `;
-      for (const lesson of unit.lessons) {
-        const stars = this.progress[lesson.id]?.stars || 0;
-        if (stars > 0) doneCount++;
-        unitEl.appendChild(this._renderLessonRow(lesson, stars, false));
-      }
-      this.el.lessonList.appendChild(unitEl);
-    }
-
-    this.el.overallProgress.textContent = `${doneCount} / ${allSongs.length}`;
+  _findGroupByName(name) {
+    const norm = String(name || '').trim().toLowerCase();
+    if (!norm) return null;
+    return this.groups.find(g => g.name.trim().toLowerCase() === norm) || null;
   }
 
-  _renderLessonRow(lesson, stars, isCustom) {
+  _ensureGroupByIdOrName(id, name) {
+    let found = id ? this.groups.find(g => g.id === id) : null;
+    if (!found && name) found = this._findGroupByName(name);
+    if (!found) {
+      found = { id: id || slugifyId(name), name: name.trim(), collapsed: false };
+      this.groups.push(found);
+    }
+    return found;
+  }
+
+  _reconcileSongGroups() {
+    const validIds = new Set(this.groups.map(g => g.id));
+    const fallbackId = this.groups[0].id;
+    for (const song of this.getAllSongs()) {
+      const mapped = this.songGroupMap[song.id];
+      if (!mapped || !validIds.has(mapped)) {
+        if (song.group) {
+          const grp = this._ensureGroupByIdOrName(null, song.group);
+          validIds.add(grp.id);
+          this.songGroupMap[song.id] = grp.id;
+        } else {
+          this.songGroupMap[song.id] = fallbackId;
+        }
+      }
+    }
+  }
+
+  getAllSongs() {
+    // Return songs in the visual group order so Next Song follows the user's groups
+    const all = [...this.builtInSongs, ...this.customSongs];
+    const byGroup = new Map();
+    for (const g of this.groups) byGroup.set(g.id, []);
+    const overflow = [];
+    for (const song of all) {
+      const gid = this.songGroupMap[song.id];
+      if (byGroup.has(gid)) byGroup.get(gid).push(song);
+      else overflow.push(song);
+    }
+    const ordered = [];
+    for (const g of this.groups) ordered.push(...byGroup.get(g.id));
+    ordered.push(...overflow);
+    return ordered;
+  }
+
+  _buildSidebar() {
+    this.el.lessonList.innerHTML = '';
+    const allRaw = [...this.builtInSongs, ...this.customSongs];
+    const songsByGroup = new Map();
+    for (const g of this.groups) songsByGroup.set(g.id, []);
+
+    const fallbackId = this.groups[0]?.id;
+    for (const song of allRaw) {
+      const gid = this.songGroupMap[song.id];
+      if (songsByGroup.has(gid)) songsByGroup.get(gid).push(song);
+      else if (fallbackId) songsByGroup.get(fallbackId).push(song);
+    }
+
+    let doneCount = 0;
+
+    for (const group of this.groups) {
+      const songs = songsByGroup.get(group.id) || [];
+      const block = document.createElement('div');
+      block.className = 'unit-block' + (group.collapsed ? ' collapsed' : '');
+
+      const header = document.createElement('div');
+      header.className = 'unit-header';
+
+      const toggleBtn = document.createElement('button');
+      toggleBtn.className = 'unit-toggle';
+      toggleBtn.title = group.collapsed ? 'Expand group' : 'Collapse group';
+      toggleBtn.innerHTML = `
+        <span class="unit-chevron">${group.collapsed ? '▸' : '▾'}</span>
+        <span class="unit-title">${escapeHtml(group.name)}</span>
+        <span class="unit-count">${songs.length}</span>
+      `;
+      toggleBtn.addEventListener('click', () => {
+        group.collapsed = !group.collapsed;
+        this._saveGroups();
+        this._buildSidebar();
+      });
+
+      const actions = document.createElement('div');
+      actions.className = 'unit-actions';
+
+      const addBtn = document.createElement('button');
+      addBtn.className = 'mini-action';
+      addBtn.title = `Add song to "${group.name}"`;
+      addBtn.textContent = '+';
+      addBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.openAddSongModal(group.id);
+      });
+      actions.appendChild(addBtn);
+
+      const renameBtn = document.createElement('button');
+      renameBtn.className = 'mini-action';
+      renameBtn.title = `Rename "${group.name}"`;
+      renameBtn.textContent = '✎';
+      renameBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.openRenameGroupModal(group.id);
+      });
+      actions.appendChild(renameBtn);
+
+      if (this.groups.length > 1) {
+        const delGrpBtn = document.createElement('button');
+        delGrpBtn.className = 'mini-action del';
+        delGrpBtn.title = `Delete group "${group.name}" (songs move to another group)`;
+        delGrpBtn.textContent = '✕';
+        delGrpBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this._deleteGroup(group.id);
+        });
+        actions.appendChild(delGrpBtn);
+      }
+
+      header.appendChild(toggleBtn);
+      header.appendChild(actions);
+      block.appendChild(header);
+
+      const songsWrap = document.createElement('div');
+      songsWrap.className = 'unit-songs';
+      if (songs.length === 0) {
+        const emptyNote = document.createElement('div');
+        emptyNote.className = 'group-empty';
+        emptyNote.textContent = 'No songs yet — tap + to add or move songs here.';
+        songsWrap.appendChild(emptyNote);
+      } else {
+        for (const song of songs) {
+          const stars = this.progress[song.id]?.stars || 0;
+          if (stars > 0) doneCount++;
+          songsWrap.appendChild(this._renderLessonRow(song, stars));
+        }
+      }
+
+      block.appendChild(songsWrap);
+      this.el.lessonList.appendChild(block);
+    }
+
+    this.el.overallProgress.textContent = `${doneCount} / ${allRaw.length}`;
+  }
+
+  _renderLessonRow(lesson, stars) {
     const row = document.createElement('div');
     row.className = 'lesson-row';
 
@@ -252,10 +483,10 @@ class KeyCraftApp {
 
     btn.innerHTML = `
       <div class="lesson-item-left">
-        <div class="lesson-badge">${stars > 0 ? '✓' : lesson.code}</div>
+        <div class="lesson-badge">${stars > 0 ? '✓' : escapeHtml(lesson.code)}</div>
         <div class="lesson-meta">
-          <div class="lesson-name">${lesson.title}</div>
-          <div class="lesson-sub">${handLabel}${lesson.artist ? ` · ${lesson.artist}` : ''}</div>
+          <div class="lesson-name">${escapeHtml(lesson.title)}</div>
+          <div class="lesson-sub">${escapeHtml(handLabel)}${lesson.artist ? ` · ${escapeHtml(lesson.artist)}` : ''}</div>
         </div>
       </div>
       <div class="lesson-stars">${starsHtml}</div>
@@ -267,7 +498,17 @@ class KeyCraftApp {
     });
     row.appendChild(btn);
 
-    if (isCustom) {
+    const moveBtn = document.createElement('button');
+    moveBtn.className = 'mini-action';
+    moveBtn.title = 'Move song to another group';
+    moveBtn.textContent = '⇄';
+    moveBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.openMoveSongModal(lesson.id);
+    });
+    row.appendChild(moveBtn);
+
+    if (lesson.isCustom) {
       const expBtn = document.createElement('button');
       expBtn.className = 'mini-action';
       expBtn.title = 'Download .json file';
@@ -288,7 +529,9 @@ class KeyCraftApp {
   }
 
   _exportSongJson(song) {
-    const blob = new Blob([JSON.stringify(song.rawJson, null, 2)], { type: 'application/json' });
+    const grp = this.groups.find(g => g.id === this.songGroupMap[song.id]);
+    const payload = { ...song.rawJson, ...(grp ? { group: grp.name } : {}) };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -300,7 +543,9 @@ class KeyCraftApp {
 
   _deleteCustomSong(id) {
     this.customSongs = this.customSongs.filter(s => s.id !== id);
+    delete this.songGroupMap[id];
     this._saveCustomSongs();
+    this._saveSongGroupMap();
     if (this.currentLesson && this.currentLesson.id === id) {
       const fallback = this.getAllSongs()[0];
       if (fallback) this.loadLesson(fallback.id);
@@ -308,9 +553,162 @@ class KeyCraftApp {
     this._buildSidebar();
   }
 
-  openAddSongModal() {
+  _deleteGroup(groupId) {
+    if (this.groups.length <= 1) return;
+    const remaining = this.groups.filter(g => g.id !== groupId);
+    const fallbackGroup = remaining[0];
+    for (const [songId, gid] of Object.entries(this.songGroupMap)) {
+      if (gid === groupId) {
+        this.songGroupMap[songId] = fallbackGroup.id;
+      }
+    }
+    this.groups = remaining;
+    this._saveGroups();
+    this._saveSongGroupMap();
+    this._saveCustomSongs();
+    this._buildSidebar();
+    this._setFeedback(`Group removed. Any songs inside were moved to "${fallbackGroup.name}".`, '');
+  }
+
+  // ---- Create / Rename Group Modal ----
+  openCreateGroupModal() {
+    this.groupModalMode = 'create';
+    this.renamingGroupId = null;
+    this.el.groupModalTitle.textContent = 'Create Song Group';
+    this.el.btnConfirmGroup.textContent = 'Create Group';
+    this.el.groupNameInput.value = '';
+    this.el.groupModalError.classList.remove('show');
+    this.el.groupModal.classList.add('show');
+    setTimeout(() => this.el.groupNameInput.focus(), 40);
+  }
+
+  openRenameGroupModal(groupId) {
+    const grp = this.groups.find(g => g.id === groupId);
+    if (!grp) return;
+    this.groupModalMode = 'rename';
+    this.renamingGroupId = groupId;
+    this.el.groupModalTitle.textContent = 'Rename Group';
+    this.el.btnConfirmGroup.textContent = 'Save Name';
+    this.el.groupNameInput.value = grp.name;
+    this.el.groupModalError.classList.remove('show');
+    this.el.groupModal.classList.add('show');
+    setTimeout(() => this.el.groupNameInput.focus(), 40);
+  }
+
+  closeGroupModal() {
+    this.el.groupModal.classList.remove('show');
+  }
+
+  _handleConfirmGroup() {
+    const name = this.el.groupNameInput.value.trim();
+    this.el.groupModalError.classList.remove('show');
+    if (!name) {
+      this.el.groupModalError.textContent = 'Please enter a group name.';
+      this.el.groupModalError.classList.add('show');
+      return;
+    }
+    const existing = this._findGroupByName(name);
+    if (this.groupModalMode === 'create') {
+      if (existing) {
+        this.el.groupModalError.textContent = `A group named "${existing.name}" already exists.`;
+        this.el.groupModalError.classList.add('show');
+        return;
+      }
+      this.groups.push({ id: slugifyId(name), name, collapsed: false });
+      this._saveGroups();
+      this._buildSidebar();
+      this.closeGroupModal();
+      this._setFeedback(`Created group "${name}".`, 'good');
+    } else {
+      const target = this.groups.find(g => g.id === this.renamingGroupId);
+      if (!target) return;
+      if (existing && existing.id !== target.id) {
+        this.el.groupModalError.textContent = `Another group named "${existing.name}" already exists.`;
+        this.el.groupModalError.classList.add('show');
+        return;
+      }
+      target.name = name;
+      this._saveGroups();
+      this._buildSidebar();
+      this.closeGroupModal();
+    }
+  }
+
+  // ---- Move Song Modal ----
+  openMoveSongModal(songId) {
+    const song = this.getAllSongs().find(s => s.id === songId);
+    if (!song) return;
+    this.movingSongId = songId;
+    const currentGid = this.songGroupMap[songId];
+    this.el.moveSongLabel.textContent = `Choose a group for "${song.title}":`;
+    this.el.moveNewGroupInput.value = '';
+    this.el.moveGroupOptions.innerHTML = '';
+
+    for (const grp of this.groups) {
+      const btn = document.createElement('button');
+      btn.className = 'move-group-btn' + (grp.id === currentGid ? ' current' : '');
+      btn.innerHTML = `<span>${escapeHtml(grp.name)}</span><span>${grp.id === currentGid ? 'Current ✓' : 'Move →'}</span>`;
+      btn.addEventListener('click', () => {
+        this._moveSongToGroup(songId, grp.id);
+        this.closeMoveModal();
+      });
+      this.el.moveGroupOptions.appendChild(btn);
+    }
+
+    this.el.moveModal.classList.add('show');
+  }
+
+  closeMoveModal() {
+    this.el.moveModal.classList.remove('show');
+    this.movingSongId = null;
+  }
+
+  _moveSongToGroup(songId, groupId) {
+    const grp = this.groups.find(g => g.id === groupId);
+    const song = this.getAllSongs().find(s => s.id === songId);
+    if (!grp || !song) return;
+    this.songGroupMap[songId] = grp.id;
+    song.group = grp.name;
+    if (song.rawJson) song.rawJson.group = grp.name;
+    grp.collapsed = false;
+    this._saveGroups();
+    this._saveSongGroupMap();
+    this._saveCustomSongs();
+    this._buildSidebar();
+    this._setFeedback(`Moved "${song.title}" to "${grp.name}".`, 'good');
+  }
+
+  // ---- Add Song Modal ----
+  _populateAddSongGroupSelect(preselectGroupId = null) {
+    const sel = this.el.songGroupSelect;
+    sel.innerHTML = '';
+    for (const grp of this.groups) {
+      const opt = document.createElement('option');
+      opt.value = grp.id;
+      opt.textContent = grp.name;
+      sel.appendChild(opt);
+    }
+    const newOpt = document.createElement('option');
+    newOpt.value = '__new__';
+    newOpt.textContent = '+ Create new group...';
+    sel.appendChild(newOpt);
+
+    if (preselectGroupId && this.groups.some(g => g.id === preselectGroupId)) {
+      sel.value = preselectGroupId;
+    } else if (this.currentLesson && this.songGroupMap[this.currentLesson.id]) {
+      sel.value = this.songGroupMap[this.currentLesson.id];
+    } else if (this.groups.length > 0) {
+      sel.value = this.groups[0].id;
+    }
+    this.el.songNewGroupInput.value = '';
+    this.el.songNewGroupInput.style.display = 'none';
+  }
+
+  openAddSongModal(preselectGroupId = null) {
     this.el.modalError.classList.remove('show');
     this.el.copyStatus.textContent = '';
+    this.addSongGroupTouched = Boolean(preselectGroupId);
+    this._populateAddSongGroupSelect(preselectGroupId);
     this.el.songModal.classList.add('show');
   }
 
@@ -322,13 +720,36 @@ class KeyCraftApp {
     this.el.modalError.classList.remove('show');
     try {
       const parsed = parseSongJson(text, { id: `custom-${Date.now()}`, code: '★', isCustom: true });
+      let targetGroup = null;
+
+      if (this.el.songGroupSelect.value === '__new__') {
+        const newName = this.el.songNewGroupInput.value.trim();
+        if (!newName) {
+          throw new Error('Please enter a name for the new group (or choose an existing group).');
+        }
+        targetGroup = this._ensureGroupByIdOrName(null, newName);
+      } else if (!this.addSongGroupTouched && parsed.group) {
+        // Respect JSON's "group" field automatically if the user didn't pick a specific group
+        targetGroup = this._ensureGroupByIdOrName(null, parsed.group);
+      } else {
+        targetGroup = this.groups.find(g => g.id === this.el.songGroupSelect.value) || this.groups[0];
+      }
+
+      targetGroup.collapsed = false;
+      parsed.group = targetGroup.name;
+      if (parsed.rawJson) parsed.rawJson.group = targetGroup.name;
+
       this.customSongs.unshift(parsed);
+      this.songGroupMap[parsed.id] = targetGroup.id;
+      this._saveGroups();
+      this._saveSongGroupMap();
       this._saveCustomSongs();
+
       this.el.jsonPaste.value = '';
       this.closeAddSongModal();
       this.setFreePlayMode(false);
       this.loadLesson(parsed.id);
-      this._setFeedback(`Added "${parsed.title}" to My Songs! Ready to play.`, 'good');
+      this._setFeedback(`Added "${parsed.title}" to "${targetGroup.name}"! Ready to play.`, 'good');
     } catch (err) {
       this.el.modalError.textContent = err.message;
       this.el.modalError.classList.add('show');
@@ -376,6 +797,7 @@ class KeyCraftApp {
   _attachKeyPointer(el, midi) {
     const down = (e) => {
       e.preventDefault();
+      if (this.mic.active) this.mic.suppressFor(260);
       this.synth.playNote(midi, 0.9, 0.72);
       this.pressedKeys.add(midi);
       el.classList.add('pressed');
@@ -393,10 +815,45 @@ class KeyCraftApp {
 
   _bindEvents() {
     this.el.btnSidebar.addEventListener('click', () => this.el.sidebar.classList.toggle('collapsed'));
+    this.el.btnNewGroup.addEventListener('click', () => this.openCreateGroupModal());
     this.el.btnAddSong.addEventListener('click', () => this.openAddSongModal());
     this.el.btnCloseModal.addEventListener('click', () => this.closeAddSongModal());
     this.el.songModal.addEventListener('click', (e) => {
       if (e.target === this.el.songModal) this.closeAddSongModal();
+    });
+
+    this.el.songGroupSelect.addEventListener('change', () => {
+      this.addSongGroupTouched = true;
+      const isNew = this.el.songGroupSelect.value === '__new__';
+      this.el.songNewGroupInput.style.display = isNew ? 'block' : 'none';
+      if (isNew) this.el.songNewGroupInput.focus();
+    });
+
+    // Group Create/Rename modal bindings
+    this.el.btnCloseGroupModal.addEventListener('click', () => this.closeGroupModal());
+    this.el.btnCancelGroup.addEventListener('click', () => this.closeGroupModal());
+    this.el.btnConfirmGroup.addEventListener('click', () => this._handleConfirmGroup());
+    this.el.groupModal.addEventListener('click', (e) => {
+      if (e.target === this.el.groupModal) this.closeGroupModal();
+    });
+    this.el.groupNameInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') this._handleConfirmGroup();
+    });
+
+    // Move Song modal bindings
+    this.el.btnCloseMoveModal.addEventListener('click', () => this.closeMoveModal());
+    this.el.moveModal.addEventListener('click', (e) => {
+      if (e.target === this.el.moveModal) this.closeMoveModal();
+    });
+    this.el.btnMoveNewGroup.addEventListener('click', () => {
+      const name = this.el.moveNewGroupInput.value.trim();
+      if (!name || !this.movingSongId) return;
+      const grp = this._ensureGroupByIdOrName(null, name);
+      this._moveSongToGroup(this.movingSongId, grp.id);
+      this.closeMoveModal();
+    });
+    this.el.moveNewGroupInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') this.el.btnMoveNewGroup.click();
     });
 
     this.el.btnCopyPrompt.addEventListener('click', async () => {
@@ -425,6 +882,19 @@ class KeyCraftApp {
     this.el.btnFreeplay.addEventListener('click', () => this.setFreePlayMode(!this.freePlayMode));
     this.el.btnMic.addEventListener('click', () => this.toggleMic());
 
+    this.el.btnCalibrate.addEventListener('click', () => {
+      if (!this.mic.active || this.mic.calibrating) return;
+      this.el.btnCalibrate.disabled = true;
+      this.el.btnCalibrate.textContent = 'Quiet...';
+      this._setFeedback('Calibrating room noise — stay quiet for 1 second...', '');
+      this.mic.startCalibration(850, () => {
+        this.el.btnCalibrate.disabled = false;
+        this.el.btnCalibrate.textContent = 'Calibrate';
+        this._updateThresholdMarker();
+        this._setFeedback('Room calibrated! Play a key on your piano.', 'good');
+      });
+    });
+
     this.el.modeWait.addEventListener('click', () => {
       this.practiceMode = 'wait';
       this.el.modeWait.classList.add('active');
@@ -450,10 +920,9 @@ class KeyCraftApp {
       this.el.bpmVal.textContent = String(this.bpm);
     });
 
-    this.el.sensSlider.addEventListener('input', (e) => {
-      this.mic.setSensitivity(parseInt(e.target.value, 10) / 100);
-    });
-    this.mic.setSensitivity(0.62);
+    const onSensChange = (e) => this._setMicSensitivityUI(parseInt(e.target.value, 10), true);
+    this.el.sensSlider.addEventListener('input', onSensChange);
+    this.el.micSensSlider.addEventListener('input', onSensChange);
 
     this.el.btnNames.addEventListener('click', () => {
       this.showNoteNames = !this.showNoteNames;
@@ -481,10 +950,11 @@ class KeyCraftApp {
     });
 
     window.addEventListener('keydown', (e) => {
-      if (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT') return;
+      if (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
       if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
       const midi = KEY_TO_MIDI[e.key.toLowerCase()];
       if (midi !== undefined) {
+        if (this.mic.active) this.mic.suppressFor(260);
         this.synth.playNote(midi, 0.9, 0.72);
         this.pressedKeys.add(midi);
         this.keyElements.get(midi)?.classList.add('pressed');
@@ -508,19 +978,27 @@ class KeyCraftApp {
       this.el.btnMic.classList.add('primary');
       this.el.micLabel.textContent = 'Enable Mic';
       this.el.micMeterFill.style.width = '0%';
+      this.el.micLevelFill.style.width = '0%';
+      this.el.micHeardNote.textContent = '—';
+      this.el.micBar.classList.remove('show');
       this._setFeedback('Microphone paused — tap on-screen keys or re-enable mic.', '');
       return;
     }
 
     try {
       this.el.micLabel.textContent = 'Connecting...';
-      await this.mic.start();
+      // Share a single AudioContext with PianoSynth so iPad Safari never fights over dual contexts
+      const sharedCtx = this.synth.ensureContext();
+      await this.mic.start(sharedCtx);
       this.el.btnMic.classList.remove('primary');
       this.el.btnMic.classList.add('mic-on');
       this.el.micLabel.textContent = 'Listening';
-      this._setFeedback('Microphone active! Play your acoustic piano — KeyCraft is listening.', 'good');
+      this.el.micBar.classList.add('show');
+      this._updateThresholdMarker();
+      this._setFeedback('Microphone active! Play your piano (or tap Calibrate if your room is noisy).', 'good');
     } catch (err) {
       this.el.micLabel.textContent = 'Enable Mic';
+      this.el.micBar.classList.remove('show');
       this._setFeedback(`Mic error: ${err.message || 'Permission denied'}. You can still tap the on-screen keyboard!`, 'warn');
     }
   }
@@ -537,13 +1015,13 @@ class KeyCraftApp {
     if (enabled) {
       this.el.lessonTitle.textContent = 'Free Play & Acoustic Piano Tuner';
       this.el.lessonSubtitle.textContent = 'Play any key on your piano to see it live on the Grand Staff and check tuning';
-      this.el.lessonTip.textContent = 'Tip: Place your tablet on the music stand and adjust Mic Sens if background noise triggers notes.';
+      this.el.lessonTip.textContent = 'Tip: Place your tablet on the music stand, tap Calibrate, and watch the green meter cross the amber line when you play.';
       this._setFeedback(
-        this.mic.active ? 'Listening to your piano — play any note!' : 'Click "Enable Mic" above to test your acoustic piano, or tap the keys below.',
+        this.mic.active ? 'Listening to your piano — play any note!' : 'Tap "Enable Mic" above to test your acoustic piano, or tap the keys below.',
         ''
       );
       this.el.statProgress.textContent = 'Free Play';
-      this.el.statAccuracy.textContent = 'C2 – C6 range';
+      this.el.statAccuracy.textContent = 'A1 – C7 range';
       this._updateKeyboardTargets([]);
     } else if (this.currentLesson) {
       this.loadLesson(this.currentLesson.id);
@@ -581,6 +1059,9 @@ class KeyCraftApp {
     this.lastMetroBeat = -99;
     this.rhythmRunning = startRhythm;
     this.countInBeatsLeft = startRhythm ? 4 : 0;
+    this.lastHitTime = 0;
+    this.lastHitMidis = [];
+    this.lastWrongMicKey = null;
 
     this.el.completeOverlay.classList.remove('show');
     this.el.countinOverlay.classList.toggle('show', startRhythm);
@@ -684,25 +1165,31 @@ class KeyCraftApp {
 
     const ev = this.currentLesson.events[this.activeIndex];
     if (!ev || ev.isRest) return;
-    if (this.practiceMode === 'rhythm' && Math.abs(this.currentBeat - ev.beat) > 0.85) return;
+    if (this.practiceMode === 'rhythm' && Math.abs(this.currentBeat - ev.beat) > 0.9) return;
 
     const now = performance.now();
     if (ev.notes.length === 1) {
-      if (midi === ev.notes[0]) this._registerHit(ev);
-      else this._registerWrong(midi, ev.notes[0]);
+      if (midi === ev.notes[0]) {
+        this._registerHit(ev);
+      } else if (source === 'keyboard') {
+        this._registerWrong(midi, ev.notes[0]);
+      }
     } else {
       if (ev.notes.includes(midi)) {
         this.recentChordHits.set(midi, now);
         this._flashKey(midi, 'hit', 320);
-        const allSatisfied = ev.notes.every(n => this.pressedKeys.has(n) || (this.recentChordHits.has(n) && (now - this.recentChordHits.get(n)) < 480));
+        const chordWindowMs = source === 'mic' ? 620 : 480;
+        const allSatisfied = ev.notes.every(
+          n => this.pressedKeys.has(n) || (this.recentChordHits.has(n) && (now - this.recentChordHits.get(n)) < chordWindowMs)
+        );
         if (allSatisfied) {
           this.recentChordHits.clear();
           this._registerHit(ev);
         } else {
-          const remaining = ev.notes.filter(n => !this.recentChordHits.has(n) || (now - this.recentChordHits.get(n)) >= 480);
+          const remaining = ev.notes.filter(n => !this.recentChordHits.has(n) || (now - this.recentChordHits.get(n)) >= chordWindowMs);
           this._setFeedback(`Good! Now also press ${remaining.map(midiToDisplayName).join(' + ')}`, '');
         }
-      } else {
+      } else if (source === 'keyboard') {
         this._registerWrong(midi, ev.notes[0]);
       }
     }
@@ -711,6 +1198,13 @@ class KeyCraftApp {
   _registerHit(ev) {
     this.statuses[this.activeIndex] = 'hit';
     this.hitsCount++;
+    this.lastHitTime = performance.now();
+    this.lastHitMidis = ev.notes.slice();
+    this.lastWrongMicKey = null;
+    this.recentChordHits.clear();
+    if (this.mic.active) {
+      this.mic.consumeAttack();
+    }
     ev.notes.forEach(m => this._flashKey(m, 'hit', 300));
     let nextIdx = this.activeIndex + 1;
     while (nextIdx < this.currentLesson.events.length && this.currentLesson.events[nextIdx].isRest) nextIdx++;
@@ -763,28 +1257,85 @@ class KeyCraftApp {
 
     if (this.mic.active) {
       const res = this.mic.analyze();
-      this.el.micMeterFill.style.width = `${Math.min(100, Math.round((res.rms / 0.14) * 100))}%`;
+      const meterPct = this._rmsToMeterPct(res.rms);
+      this.el.micMeterFill.style.width = `${meterPct}%`;
+      this.el.micLevelFill.style.width = `${meterPct}%`;
+      this.el.micLevelFill.classList.toggle('above', res.rms >= res.threshold);
+      this._updateThresholdMarker();
+
       if (res.midi !== null) {
         this.liveMidi = res.midi;
+        this.el.micHeardNote.textContent = midiToDisplayName(res.midi);
         if (this.freePlayMode) {
           this.el.tunerNoteName.textContent = midiToDisplayName(res.midi);
           this.el.tunerFreq.textContent = `${res.freq.toFixed(1)} Hz (${res.cents >= 0 ? '+' : ''}${res.cents}¢)`;
           this.el.tunerNeedle.style.left = `${50 + Math.max(-50, Math.min(50, res.cents))}%`;
           this.el.tunerNeedle.style.background = Math.abs(res.cents) <= 10 ? '#16A34A' : '#D97706';
         }
-      } else if (this.pressedKeys.size === 0) {
-        this.liveMidi = null;
+      } else {
+        this.el.micHeardNote.textContent = '—';
+        if (this.pressedKeys.size === 0) {
+          this.liveMidi = null;
+        }
+        if (res.rms < res.threshold) {
+          this.lastWrongMicKey = null;
+        }
       }
 
-      if (res.isNewOnset && res.midi !== null) {
-        this.handleNoteInput(res.midi, 'mic');
-      }
-
-      if (!this.freePlayMode && this.currentLesson && !this.completed && !this.isPlayingDemo && res.rms > this.mic.sensitivity) {
+      if (this.freePlayMode) {
+        if (res.isNewOnset && res.midi !== null) {
+          this.handleNoteInput(res.midi, 'mic');
+        }
+      } else if (this.currentLesson && !this.completed && !this.isPlayingDemo && !(this.practiceMode === 'rhythm' && this.countInBeatsLeft > 0)) {
         const ev = this.currentLesson.events[this.activeIndex];
-        if (ev && !ev.isRest && ev.notes.length >= 2 && (now - this.lastChordMicTrigger > 420) && this.mic.checkChordMatch(ev.notes)) {
-          this.lastChordMicTrigger = now;
-          this._registerHit(ev);
+        const inBeatWindow = this.practiceMode !== 'rhythm' || (ev && Math.abs(this.currentBeat - ev.beat) <= 0.9);
+
+        if (ev && !ev.isRest && inBeatWindow) {
+          let hitRegistered = false;
+
+          // 1. Primary YIN onset match (single notes & arpeggiated chords)
+          if (res.isNewOnset && res.midi !== null) {
+            if (ev.notes.includes(res.midi)) {
+              this.handleNoteInput(res.midi, 'mic');
+              hitRegistered = true;
+            }
+          }
+
+          // 2. Hybrid spectral target match (handles legato overlap, sustain bleed, repeated strikes & chords!)
+          if (!hitRegistered && res.rms >= res.threshold) {
+            const sameAsLast = ev.notes.length === 1 && this.lastHitMidis.length === 1 && ev.notes[0] === this.lastHitMidis[0];
+            const minGapMs = ev.notes.length >= 2 ? 260 : (sameAsLast ? 185 : 110);
+
+            if ((now - this.lastHitTime) > minGapMs) {
+              if (ev.notes.length >= 2) {
+                if ((now - this.lastChordMicTrigger > 320) && this.mic.checkTargetMatch(ev.notes, { requireFreshAttack: true })) {
+                  this.lastChordMicTrigger = now;
+                  this._registerHit(ev);
+                  hitRegistered = true;
+                }
+              } else {
+                // Single note: match via fresh spectral peak even if previous piano string is still sustaining!
+                if (this.mic.checkTargetMatch(ev.notes, { requireFreshAttack: true })) {
+                  this._registerHit(ev);
+                  hitRegistered = true;
+                }
+              }
+            }
+          }
+
+          // 3. Debounced wrong-note feedback (only after steady pitch + post-hit cooldown + target not ringing)
+          if (!hitRegistered && res.midi !== null && res.stableCount >= 4 && res.confidence >= 0.76) {
+            const isTarget = ev.notes.includes(res.midi);
+            const isPreviousNote = this.lastHitMidis.includes(res.midi) && (now - this.lastHitTime < 550);
+            const pastCooldown = (now - this.lastHitTime) > 280;
+            const targetAbsent = !ev.notes.some(n => this.mic.isNotePresentSpectrally(n));
+            const wrongKey = `${this.activeIndex}:${res.midi}`;
+
+            if (!isTarget && !isPreviousNote && pastCooldown && targetAbsent && this.lastWrongMicKey !== wrongKey) {
+              this.lastWrongMicKey = wrongKey;
+              this._registerWrong(res.midi, ev.notes[0]);
+            }
+          }
         }
       }
     } else if (this.pressedKeys.size === 0 && !this.freePlayMode) {
@@ -824,15 +1375,19 @@ class KeyCraftApp {
               const left = Math.ceil(-this.currentBeat);
               this.countInBeatsLeft = left;
               this.el.countinOverlay.textContent = String(left);
+              if (this.mic.active) this.mic.suppressFor(110);
               this.synth.playClick(left === 4);
             } else {
               this.countInBeatsLeft = 0;
               this.el.countinOverlay.classList.remove('show');
-              if (this.metronomeOn) this.synth.playClick(intBeat % this.currentLesson.timeSig[0] === 0);
+              if (this.metronomeOn) {
+                if (this.mic.active) this.mic.suppressFor(110);
+                this.synth.playClick(intBeat % this.currentLesson.timeSig[0] === 0);
+              }
             }
           }
           const ev = this.currentLesson.events[this.activeIndex];
-          if (ev && !ev.isRest && this.currentBeat > ev.beat + 0.75) {
+          if (ev && !ev.isRest && this.currentBeat > ev.beat + 0.85) {
             this.statuses[this.activeIndex] = 'missed';
             this.wrongAttempts++;
             let nextIdx = this.activeIndex + 1;

@@ -146,6 +146,7 @@ export function parseSongJson(input, metaOverrides = {}) {
     code: metaOverrides.code || raw.code || '♪',
     title: raw.title.trim(),
     artist: (raw.artist || '').trim(),
+    group: (metaOverrides.group || raw.group || '').trim(),
     subtitle: raw.subtitle || (raw.artist ? `${raw.artist} · ${raw.difficulty || 'custom'}` : (raw.difficulty || 'Custom song')),
     difficulty: raw.difficulty || 'beginner',
     tip: raw.tip || 'Start in Wait Mode to learn the notes at your own pace, then try Play-Along!',
@@ -164,6 +165,7 @@ Return ONLY valid JSON (no extra commentary) using this exact schema:
 {
   "title": "Song Title",
   "artist": "Composer or Artist",
+  "group": "Optional Group Name (e.g. Classical, Anime, Practice)",
   "difficulty": "beginner",
   "clef": "treble",
   "timeSig": [4, 4],

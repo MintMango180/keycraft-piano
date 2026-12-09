@@ -15,6 +15,7 @@ Return ONLY valid JSON (no extra commentary) using this exact schema:
 {
   "title": "Song Title",
   "artist": "Composer or Artist",
+  "group": "Optional Group Name (e.g. Classical, Anime, Practice)",
   "difficulty": "beginner",
   "clef": "treble",
   "timeSig": [4, 4],
@@ -48,6 +49,7 @@ Rules:
 | `title` | Yes | Display title of the song |
 | `notes` | Yes | Ordered array of `[noteOrChord, beats, fingerOrFingers?, hand?]` |
 | `artist` | No | Composer or artist name |
+| `group` | No | Optional folder/group name (auto-matched or created on import) |
 | `difficulty` | No | `"beginner"`, `"intermediate"`, etc. |
 | `clef` | No | `"treble"`, `"bass"`, or `"grand"` (auto-detected if omitted) |
 | `timeSig` | No | `[beatsPerBar, beatUnit]`, default `[4, 4]` |
@@ -56,5 +58,5 @@ Rules:
 
 ### Adding a Song Permanently to Your GitHub Repo
 1. Save your `.json` file into `songs/` (for example `songs/my-song.json`).
-2. Add an entry to `songs/index.json` under any unit.
+2. Add an entry to `songs/index.json` under any group.
 3. Push to GitHub — your tablet gets it automatically on refresh!

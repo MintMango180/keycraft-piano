@@ -15,7 +15,7 @@
     <!-- Top Bar -->
     <header class="topbar">
       <div class="topbar-left">
-        <button id="btn-sidebar" class="icon-btn" title="Toggle Lessons">☰ Lessons</button>
+        <button id="btn-sidebar" class="icon-btn" title="Toggle Song Library">☰ Songs</button>
         <div class="brand">
           <div class="brand-mark">♪</div>
           <span>KeyCraft</span>
@@ -34,11 +34,14 @@
     </header>
 
     <div class="workspace">
-      <!-- Curriculum & My Songs Sidebar -->
+      <!-- Song Groups Sidebar -->
       <aside id="sidebar" class="sidebar">
         <div class="sidebar-header">
-          <span class="sidebar-title">Song Library</span>
-          <span id="overall-progress" class="progress-pill">0 / 10</span>
+          <div class="sidebar-header-left">
+            <span class="sidebar-title">Song Library</span>
+            <span id="overall-progress" class="progress-pill">0 / 1</span>
+          </div>
+          <button id="btn-new-group" class="mini-pill-btn" title="Create a new song group">+ Group</button>
         </div>
         <div id="lesson-list" class="lesson-list"></div>
       </aside>
@@ -62,13 +65,31 @@
 
             <label class="slider-group" title="Tempo in beats per minute">
               <span>BPM</span>
-              <input id="bpm-slider" type="range" min="45" max="140" value="72" />
-              <span id="bpm-val">72</span>
+              <input id="bpm-slider" type="range" min="45" max="140" value="76" />
+              <span id="bpm-val">76</span>
             </label>
 
             <button id="btn-names" class="icon-btn active" title="Show note letter names">A B C</button>
             <button id="btn-fingers" class="icon-btn active" title="Show finger numbers">1–5</button>
             <button id="btn-metro" class="icon-btn" title="Metronome click">Metronome</button>
+          </div>
+        </section>
+
+        <!-- Always-Accessible Mic Bar (visible when mic is enabled) -->
+        <section id="mic-bar" class="mic-bar">
+          <div class="mic-bar-left">
+            <span class="mic-heard-pill">Hearing: <strong id="mic-heard-note">—</strong></span>
+            <div class="mic-level-track" title="Live mic volume vs. trigger threshold">
+              <div id="mic-level-fill" class="mic-level-fill"></div>
+              <div id="mic-threshold-mark" class="mic-threshold-mark"></div>
+            </div>
+          </div>
+          <div class="mic-bar-right">
+            <label class="slider-group" title="Higher = picks up softer piano notes; lower = ignores room noise">
+              <span>Mic Sens</span>
+              <input id="mic-sens-slider" type="range" min="0" max="100" value="68" />
+            </label>
+            <button id="btn-calibrate" class="icon-btn compact" title="Measure room background noise for 1 second">Calibrate</button>
           </div>
         </section>
 
@@ -87,7 +108,7 @@
           </div>
           <label class="slider-group" title="Adjust microphone sensitivity for your room">
             <span>Mic Sens</span>
-            <input id="sens-slider" type="range" min="0" max="100" value="62" />
+            <input id="sens-slider" type="range" min="0" max="100" value="68" />
           </label>
         </section>
 
@@ -151,7 +172,12 @@
       </div>
 
       <div class="modal-section">
-        <div class="modal-section-title">2. Paste JSON or Upload a .json File</div>
+        <div class="modal-section-title">2. Choose Group &amp; Paste JSON or Upload a .json File</div>
+        <div class="group-picker-row">
+          <label for="song-group-select" class="field-label">Group</label>
+          <select id="song-group-select" class="text-input"></select>
+        </div>
+        <input id="song-new-group-input" class="text-input" type="text" placeholder="Enter new group name (e.g. Classical, Favorites)..." style="display:none;" />
         <textarea id="json-paste" class="json-input" placeholder='Paste JSON here (even with ```json fences from Gemini)...'></textarea>
         <div id="modal-error" class="modal-error"></div>
         <div class="modal-actions">
@@ -160,6 +186,44 @@
             <input id="file-upload" type="file" accept=".json,application/json" style="display:none;" />
           </label>
           <button id="btn-save-song" class="icon-btn primary">Save &amp; Play Song →</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Create / Rename Group Modal -->
+  <div id="group-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="group-modal-title">
+    <div class="modal-card modal-card-sm">
+      <div class="modal-head">
+        <h2 id="group-modal-title">New Group</h2>
+        <button id="btn-close-group-modal" class="icon-btn">✕</button>
+      </div>
+      <div class="modal-section">
+        <label for="group-name-input" class="field-label">Group Name</label>
+        <input id="group-name-input" class="text-input" type="text" placeholder="e.g. Classical, Anime, Warm-Ups..." maxlength="40" />
+        <div id="group-modal-error" class="modal-error"></div>
+      </div>
+      <div class="modal-actions" style="justify-content:flex-end;">
+        <button id="btn-cancel-group" class="icon-btn">Cancel</button>
+        <button id="btn-confirm-group" class="icon-btn primary">Save Group</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Move Song to Group Modal -->
+  <div id="move-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="move-modal-title">
+    <div class="modal-card modal-card-sm">
+      <div class="modal-head">
+        <h2 id="move-modal-title">Move Song to Group</h2>
+        <button id="btn-close-move-modal" class="icon-btn">✕</button>
+      </div>
+      <p id="move-song-label" class="modal-desc"></p>
+      <div id="move-group-options" class="move-group-options"></div>
+      <div class="modal-section">
+        <div class="modal-section-title">Or move to a new group</div>
+        <div style="display:flex; gap:8px;">
+          <input id="move-new-group-input" class="text-input" type="text" placeholder="New group name..." maxlength="40" />
+          <button id="btn-move-new-group" class="icon-btn primary">Create &amp; Move</button>
         </div>
       </div>
     </div>
